@@ -244,6 +244,7 @@ func (a *AppService) OpenMailto(ctx context.Context, rawURL string) error {
 	a.OpenSendWindow(ctx, OpenSendWindowOptions{
 		To:      mailto.To,
 		CC:      mailto.CC,
+		BCC:     mailto.BCC,
 		Subject: mailto.Subject,
 		Body:    util.TextToHTML(mailto.Body),
 	})

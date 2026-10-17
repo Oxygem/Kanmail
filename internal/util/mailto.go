@@ -10,6 +10,7 @@ import (
 type Mailto struct {
 	To      []string
 	CC      []string
+	BCC     []string
 	Subject string
 	Body    string
 }
@@ -42,17 +43,18 @@ func ParseMailto(rawURL string) (Mailto, error) {
 			mailto.To = append(mailto.To, parseMailtoAddresses(value)...)
 		case "cc":
 			mailto.CC = append(mailto.CC, parseMailtoAddresses(value)...)
+		case "bcc":
+			mailto.BCC = append(mailto.BCC, parseMailtoAddresses(value)...)
 		case "subject":
 			mailto.Subject = unescapeMailto(value)
 		case "body":
 			mailto.Body = unescapeMailto(value)
-			// bcc is dropped - sending has no bcc support, and folding those
-			// addresses into cc would expose them to every other recipient
 		}
 	}
 
 	mailto.To = dedupeAddresses(mailto.To)
 	mailto.CC = dedupeAddresses(mailto.CC)
+	mailto.BCC = dedupeAddresses(mailto.BCC)
 	return mailto, nil
 }
 

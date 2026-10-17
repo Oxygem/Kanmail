@@ -100,7 +100,7 @@ export function getAccountEmails(account?: AccountSettings | null): Set<string> 
 /*
     Recipients for a reply: the sender (Reply-To when set, the From address otherwise).
     Reply all keeps everyone else on the original To/Cc lines, minus our own addresses
-    so we never reply to ourselves.
+    so we never reply to ourselves. Bcc is never included, that would reveal who was on it.
 */
 export function buildReplyRecipients(
   message: ReplyMessage,

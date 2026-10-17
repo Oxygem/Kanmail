@@ -24,10 +24,11 @@ func TestParseMailto(t *testing.T) {
 		},
 		{
 			"headers",
-			"mailto:nick@fizzadar.com?subject=Hello%20there&body=Line%20one%0ALine%20two&cc=cc@example.com",
+			"mailto:nick@fizzadar.com?subject=Hello%20there&body=Line%20one%0ALine%20two&cc=cc@example.com&bcc=bcc@example.com",
 			Mailto{
 				To:      []string{"nick@fizzadar.com"},
 				CC:      []string{"cc@example.com"},
+				BCC:     []string{"bcc@example.com"},
 				Subject: "Hello there",
 				Body:    "Line one\nLine two",
 			},
@@ -44,13 +45,17 @@ func TestParseMailto(t *testing.T) {
 		},
 		{
 			"duplicate addresses are dropped",
-			"mailto:One@example.com?to=one@example.com&cc=cc@example.com&cc=cc@example.com",
-			Mailto{To: []string{"One@example.com"}, CC: []string{"cc@example.com"}},
+			"mailto:One@example.com?to=one@example.com&cc=cc@example.com&cc=cc@example.com&bcc=bcc@example.com&bcc=BCC@example.com",
+			Mailto{
+				To:  []string{"One@example.com"},
+				CC:  []string{"cc@example.com"},
+				BCC: []string{"bcc@example.com"},
+			},
 		},
 		{
-			"bcc is dropped",
-			"mailto:nick@fizzadar.com?bcc=secret@example.com",
-			Mailto{To: []string{"nick@fizzadar.com"}},
+			"bcc only",
+			"mailto:?bcc=one@example.com,two@example.com",
+			Mailto{BCC: []string{"one@example.com", "two@example.com"}},
 		},
 		{
 			"encoded comma in a display name isn't an address separator",
@@ -78,6 +83,9 @@ func TestParseMailto(t *testing.T) {
 			}
 			if !slices.Equal(got.CC, tc.want.CC) {
 				t.Errorf("cc = %q, want %q", got.CC, tc.want.CC)
+			}
+			if !slices.Equal(got.BCC, tc.want.BCC) {
+				t.Errorf("bcc = %q, want %q", got.BCC, tc.want.BCC)
 			}
 			if got.Subject != tc.want.Subject {
 				t.Errorf("subject = %q, want %q", got.Subject, tc.want.Subject)

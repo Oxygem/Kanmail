@@ -90,6 +90,7 @@ const bootSendApp = async (
         bootApp(SendApp, appContainer, {
             to: payload?.to || [],
             cc: payload?.cc || [],
+            bcc: payload?.bcc || [],
             subject: payload?.subject || "",
             messageContent: payload?.body || "",
         });
