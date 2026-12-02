@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -155,23 +156,101 @@ func isFullHTML(b []byte) bool {
 }
 
 // Mail base64 is line wrapped, so DecodedLen (which counts the CRLFs the decoder skips) is
-// only an upper bound and the output must be trimmed to the bytes actually written. Padding
-// is normal here, but some senders omit it, which StdEncoding rejects - hence the raw retry.
+// only an upper bound and the output must be trimmed to the bytes actually written.
 func decodeBase64(in []byte) ([]byte, error) {
 	d := make([]byte, base64.StdEncoding.DecodedLen(len(in)))
 	n, err := base64.StdEncoding.Decode(d, in)
 	if err == nil {
 		return d[:n], nil
 	}
+	return decodeBase64Leniently(in)
+}
 
-	unpadded := bytes.TrimRight(in, "=\r\n\t ")
-	raw := make([]byte, base64.RawStdEncoding.DecodedLen(len(unpadded)))
-	if rawN, rawErr := base64.RawStdEncoding.Decode(raw, unpadded); rawErr == nil {
-		return raw[:rawN], nil
+const base64Whitespace = "\r\n\t "
+
+func isBase64Char(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/'
+}
+
+func isBase64Line(line []byte) bool {
+	line = bytes.TrimRight(line, "="+base64Whitespace)
+	return len(line) > 0 && bytes.IndexFunc(line, func(r rune) bool { return r > 0x7f || !isBase64Char(byte(r)) }) < 0
+}
+
+// decodeBase64Leniently reads base64 the strict decoder gives up on part way
+// through, which would otherwise cut the message short there: missing padding,
+// characters that don't belong (RFC 2045 says to ignore them) and padding in
+// the middle from senders that encode in chunks. Padding followed by anything
+// but more base64 is the end, as with a footer a mailing list appended. Data
+// that doesn't start as base64 at all is left alone.
+func decodeBase64Leniently(in []byte) ([]byte, error) {
+	in = bytes.TrimLeft(in, base64Whitespace)
+	if len(in) > 0 && !isBase64Char(in[0]) {
+		return nil, errors.New("not base64 data")
 	}
 
-	// Both failed: return the partial decode from the padded attempt
-	return d[:n], err
+	out := make([]byte, 0, base64.RawStdEncoding.DecodedLen(len(in)))
+	chunk := make([]byte, 0, len(in))
+	flush := func() {
+		if len(chunk)%4 == 1 {
+			chunk = chunk[:len(chunk)-1]
+		}
+		out, _ = base64.RawStdEncoding.AppendDecode(out, chunk)
+		chunk = chunk[:0]
+	}
+
+	for i := 0; i < len(in); i++ {
+		switch c := in[i]; {
+		case isBase64Char(c):
+			chunk = append(chunk, c)
+		case c == '=':
+			flush()
+			rest := bytes.TrimLeft(in[i:], "="+base64Whitespace)
+			line, _, _ := bytes.Cut(rest, []byte("\n"))
+			if !isBase64Line(line) {
+				return out, nil
+			}
+			i = len(in) - len(rest) - 1
+		}
+	}
+	flush()
+	return out, nil
+}
+
+// decodeQuotedPrintableLeniently reads quoted-printable the strict decoder
+// gives up on part way through, which would otherwise cut the message short
+// there: it stops at control characters (a form feed, the escapes ISO-2022-JP
+// is written with) and at an escape cut off by a partial fetch. Anything that
+// isn't an escape or a soft line break is kept as it is.
+func decodeQuotedPrintableLeniently(in []byte) []byte {
+	out := make([]byte, 0, len(in))
+	for i := 0; i < len(in); i++ {
+		if in[i] != '=' {
+			out = append(out, in[i])
+			continue
+		}
+
+		rest := in[i+1:]
+		if len(rest) >= 2 {
+			var escaped [1]byte
+			if _, err := hex.Decode(escaped[:], rest[:2]); err == nil {
+				out = append(out, escaped[0])
+				i += 2
+				continue
+			}
+		}
+
+		lineEnd := len(rest) - len(bytes.TrimLeft(rest, " \t\r"))
+		switch {
+		case lineEnd == len(rest):
+			return out
+		case rest[lineEnd] == '\n':
+			i += lineEnd + 1
+		default:
+			out = append(out, '=')
+		}
+	}
+	return out
 }
 
 // charsetReader decodes text in a named charset as a browser would, which
@@ -260,6 +339,9 @@ func (f *Folder) decodePart(ctx context.Context, in bodyPartResp) []byte {
 		d, err = decodeBase64(in.Bytes)
 	case "QUOTED-PRINTABLE":
 		d, err = io.ReadAll(quotedprintable.NewReader(bytes.NewReader(in.Bytes)))
+		if err != nil {
+			d, err = decodeQuotedPrintableLeniently(in.Bytes), nil
+		}
 	default:
 		err = fmt.Errorf("unknown encoding: %s", in.Encoding)
 	}

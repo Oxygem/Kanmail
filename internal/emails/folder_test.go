@@ -141,6 +141,24 @@ func TestTextIsReadInItsCharset(t *testing.T) {
 	}
 }
 
+func TestDamagedEncodingsAreReadInFull(t *testing.T) {
+	for name, test := range map[string]struct{ encoding, raw, want string }{
+		"quoted-printable with a form feed": {"QUOTED-PRINTABLE", "caf=C3=A9\x0cnext page", "café\x0cnext page"},
+		"quoted-printable cut mid escape":   {"QUOTED-PRINTABLE", "caf=C3=A9 caf=C3=", "café caf\xc3"},
+		"quoted-printable soft line break":  {"QUOTED-PRINTABLE", "one \x00=\r\ntwo = three", "one \x00two = three"},
+		"base64 with a stray character":     {"BASE64", "aGVsbG8g!d29ybGQ=", "hello world"},
+		"base64 padded in chunks":           {"BASE64", "aGVsbG8=\r\nIHdvcmxk\r\n", "hello world"},
+		"base64 without padding":            {"BASE64", "aGVsbG8gd29ybGQ", "hello world"},
+		"base64 followed by a list footer":  {"BASE64", "aGVsbG8gd29ybGQ=\r\n\r\n-- \r\nSent via the list", "hello world"},
+		"not base64 at all":                 {"BASE64", "<p>hello</p>", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			part := bodyPartResp{BodyPart: types.BodyPart{Encoding: test.encoding}, Bytes: []byte(test.raw)}
+			assert.Equal(t, test.want, string((&Folder{}).decodePart(context.Background(), part)))
+		})
+	}
+}
+
 func TestPaginateMissingFolderIsEmpty(t *testing.T) {
 	account, _, ctx := newTestAccount(t)
 
