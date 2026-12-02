@@ -74,6 +74,7 @@ type fakeMessage struct {
 	content     string
 	unsubscribe bool
 	attachments []fakeAttachment
+	structure   string
 	// The thread so far, oldest first, as a real References header would carry
 	// it - the envelope's InReplyTo alone only ever names the direct parent
 	references []string
@@ -389,6 +390,7 @@ func (s *fakeIMAPStore) createAllFoldersFromThreads() {
 				content:     email.Content,
 				unsubscribe: email.Unsubscribe,
 				attachments: email.Attachments,
+				structure:   email.Structure,
 				references:  slices.Clone(threadMessageIDs[:emailIdx]),
 			}
 

@@ -9,7 +9,7 @@ import contactsStore from "../../stores/contacts.ts";
 import requestStore from "../../stores/request.ts";
 import settingsStore from "../../stores/settings.ts";
 import systemStore from "../../stores/system.ts";
-import { IThreadMessage } from "../../stores/thread.ts";
+import { IThreadMessage, getBodyPart } from "../../stores/thread.ts";
 import { addressKey, hasReplyAllRecipients, isDraft } from "../../util/send.ts";
 import { formatAddress, formatDayTime, formatLongDate, formatTime, stripSubjectPrefixes } from "../../util/string.ts";
 import Icon from "../Icon.tsx";
@@ -22,6 +22,7 @@ import WelcomeMessage from "./WelcomeMessage.tsx";
 export type ReplyMode = "reply" | "reply-all" | "forward";
 
 const MAX_RECIPIENT_NAMES = 4;
+const ENCRYPTED_PART_TYPES = ["application/pgp-encrypted", "application/pkcs7-mime", "application/x-pkcs7-mime"];
 
 interface IThreadMessageProps {
   message: IThreadMessage;
@@ -267,12 +268,49 @@ export default class ThreadMessage extends React.Component<IThreadMessageProps, 
     return <div className="bubble-subject">{subject}</div>;
   }
 
+  isEncrypted() {
+    return _.some(this.props.message.parts, part => _.includes(ENCRYPTED_PART_TYPES, part.type));
+  }
+
+  // A message that is nothing but a picture shows the picture in place of a body
+  isLoneImage() {
+    const parts = this.getAttachmentParts();
+    return !getBodyPart(this.props.message) && parts.length === 1 && isImageAttachment(parts[0]);
+  }
+
+  renderNoBody() {
+    if (this.isEncrypted()) {
+      return <p className="body-notice">This message is encrypted and can't be read in Kanmail.</p>;
+    }
+    if (this.isLoneImage()) {
+      return null;
+    }
+    return <p className="body-notice">No message text</p>;
+  }
+
   renderBody() {
     const { message } = this.props;
 
     if (message.welcome) {
       return <WelcomeMessage />;
     }
+
+    const bodyPart = getBodyPart(message);
+    if (!bodyPart) {
+      return this.renderNoBody();
+    }
+    const isAttachedMessage = _.some(message.parts, part => (
+      part.type === "message/rfc822" && _.startsWith(bodyPart.partStr, `${part.partStr}.`)
+    ));
+
+    return <>
+      {isAttachedMessage && <p className="body-notice">Showing the message attached to this one</p>}
+      {this.renderContent()}
+    </>;
+  }
+
+  renderContent() {
+    const { message } = this.props;
 
     return <ThreadMessageContent
       body={message.body}
@@ -323,7 +361,7 @@ export default class ThreadMessage extends React.Component<IThreadMessageProps, 
     );
 
     return (
-      <div className="attachments">
+      <div className={this.isLoneImage() ? "attachments lone-image" : "attachments"}>
         {images.length > 0 && <div className="attach-images">{_.map(images, renderPart)}</div>}
         {files.length > 0 && <div className="attach-files">{_.map(files, renderPart)}</div>}
       </div>
@@ -355,7 +393,7 @@ export default class ThreadMessage extends React.Component<IThreadMessageProps, 
     const { message, isOwn } = this.props;
 
     const classNames = ["message", isOwn ? "own" : "other"];
-    if (!message.trusted && !message.welcome) {
+    if (!message.trusted && !message.welcome && getBodyPart(message)) {
       classNames.push("html");
     }
     if (this.isTrashed()) {

@@ -19,6 +19,14 @@ import (
 // Dropped emails, along with their cached parts and excerpts, are refetched on
 // next view.
 func refetchAmbiguousBodyParts(ctx context.Context, c *caches.Caches) error {
+	return dropCachedEmails(ctx, c, "ambiguous body parts", func(email *types.Email) bool {
+		return hasAmbiguousBodyParts(email.Parts)
+	})
+}
+
+// dropCachedEmails removes the cached emails an upgrade finds stale, for them
+// to be fetched again when next seen.
+func dropCachedEmails(ctx context.Context, c *caches.Caches, reason string, isStale func(*types.Email) bool) error {
 	log := zerolog.Ctx(ctx)
 	db := c.DB()
 
@@ -50,12 +58,12 @@ func refetchAmbiguousBodyParts(ctx context.Context, c *caches.Caches) error {
 				Str("folder", string(key.folderName)).
 				Uint32("uid", key.uid).
 				Err(err).
-				Msg("Skipping un-decodable email during body part refetch")
+				Msg("Skipping un-decodable email during upgrade")
 			continue
 		}
 
 		checked++
-		if hasAmbiguousBodyParts(email.Parts) {
+		if isStale(&email) {
 			stale = append(stale, key)
 		}
 	}
@@ -89,7 +97,7 @@ func refetchAmbiguousBodyParts(ctx context.Context, c *caches.Caches) error {
 	log.Info().
 		Int("checked", checked).
 		Int("deleted", len(stale)).
-		Msg("Dropped cached emails with ambiguous body parts")
+		Msgf("Dropped cached emails with %s", reason)
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
@@ -87,4 +88,99 @@ func TestExtractBodyPartsIgnoresAttachments(t *testing.T) {
 	require.NotNil(t, htmlPart)
 	assert.Equal(t, "1", htmlPart.PartStr)
 	assert.Equal(t, htmlPart, displayPart)
+}
+
+func forwardedPart(inner imap.BodyStructure) *imap.BodyStructureSinglePart {
+	part := singlePart("message", "rfc822", 4000)
+	part.MessageRFC822 = &imap.BodyStructureMessageRFC822{BodyStructure: inner}
+	return part
+}
+
+func TestExtractBodyPartsWithoutABodyShowsTheOnlyAttachedText(t *testing.T) {
+	_, textPart, htmlPart, displayPart := ExtractBodyParts(attachmentPart("text", "html", "message.html", 9000))
+
+	assert.Nil(t, textPart)
+	require.NotNil(t, htmlPart)
+	assert.Equal(t, "1", htmlPart.PartStr)
+	assert.Equal(t, htmlPart, displayPart)
+
+	_, textPart, htmlPart, _ = ExtractBodyParts(&imap.BodyStructureMultiPart{
+		Subtype: "mixed",
+		Children: []imap.BodyStructure{
+			attachmentPart("text", "plain", "a.log", 100),
+			attachmentPart("text", "plain", "b.log", 100),
+		},
+	})
+
+	assert.Nil(t, textPart)
+	assert.Nil(t, htmlPart)
+}
+
+func TestExtractBodyPartsWithoutABodyShowsTheForwardedMessage(t *testing.T) {
+	bs := &imap.BodyStructureMultiPart{
+		Subtype: "mixed",
+		Children: []imap.BodyStructure{
+			attachmentPart("application", "pdf", "scan.pdf", 50000),
+			forwardedPart(&imap.BodyStructureMultiPart{
+				Subtype: "alternative",
+				Children: []imap.BodyStructure{
+					singlePart("text", "plain", 100),
+					singlePart("text", "html", 5000),
+				},
+			}),
+		},
+	}
+
+	parts, textPart, htmlPart, displayPart := ExtractBodyParts(bs)
+
+	assert.Len(t, parts, 2)
+	assert.Equal(t, "Forwarded message.eml", parts[1].Description)
+	require.NotNil(t, textPart)
+	assert.Equal(t, "2.1", textPart.PartStr)
+	assert.Equal(t, []int{2, 1}, textPart.PartID)
+	require.NotNil(t, htmlPart)
+	assert.Equal(t, "2.2", htmlPart.PartStr)
+	assert.Equal(t, htmlPart, displayPart)
+
+	_, textPart, _, _ = ExtractBodyParts(forwardedPart(singlePart("text", "plain", 100)))
+
+	require.NotNil(t, textPart)
+	assert.Equal(t, "1.1", textPart.PartStr)
+}
+
+func TestExtractBodyPartsKeepsItsOwnBodyOverAForwardedMessage(t *testing.T) {
+	bs := &imap.BodyStructureMultiPart{
+		Subtype: "mixed",
+		Children: []imap.BodyStructure{
+			singlePart("text", "plain", 40),
+			forwardedPart(singlePart("text", "plain", 4000)),
+		},
+	}
+
+	_, textPart, _, _ := ExtractBodyParts(bs)
+
+	require.NotNil(t, textPart)
+	assert.Equal(t, "1", textPart.PartStr)
+}
+
+func TestPartsSentWithoutAFilenameAreNamed(t *testing.T) {
+	for mediaType, name := range map[string]string{
+		"image/jpeg":                "image.jpg",
+		"image/png":                 "image.png",
+		"image/svg+xml":             "image.svg",
+		"image/vnd.microsoft.icon":  "image",
+		"message/rfc822":            "Forwarded message.eml",
+		"text/calendar":             "invite.ics",
+		"application/octet-stream":  "attachment",
+		"text/csv":                  "attachment.txt",
+		"text/plain":                "",
+		"text/html":                 "",
+		"application/pgp-signature": "",
+	} {
+		kind, subtype, _ := strings.Cut(mediaType, "/")
+		assert.Equal(t, name, NewBodyPartFromStructure([]int{1}, singlePart(kind, subtype, 10)).Description, mediaType)
+	}
+
+	named := attachmentPart("image", "png", "photo.png", 10)
+	assert.Equal(t, "photo.png", NewBodyPartFromStructure([]int{1}, named).Description)
 }

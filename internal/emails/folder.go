@@ -1303,6 +1303,10 @@ func (f *Folder) getOrFetchEmailParts(
 	missing := make(FetchPartsMap, len(partsMap))
 
 	for uid, part := range partsMap {
+		// No part ID addresses the entire raw message, attachments and all
+		if len(part.PartID) == 0 {
+			continue
+		}
 		cached, err := f.caches.FolderEmailPartCache.Get(ctx, f.AccountID, f.Name, uid, part.PartID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get email part from cache: %d/%v: %w", uid, part.PartID, err)

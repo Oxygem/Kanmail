@@ -1,6 +1,7 @@
 package types
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -55,6 +56,9 @@ func NewBodyPartFromStructure(id []int, bs *imap.BodyStructureSinglePart) BodyPa
 			description = desc
 		}
 	}
+	if description == "" {
+		description = GeneratedPartName(bs.MediaType())
+	}
 
 	return BodyPart{
 		PartID:      id,
@@ -68,6 +72,61 @@ func NewBodyPartFromStructure(id []int, bs *imap.BodyStructureSinglePart) BodyPa
 	}
 }
 
+var generatedPartNames = map[string]string{
+	"application/ics":          "invite.ics",
+	"application/pdf":          "attachment.pdf",
+	"application/pkcs7-mime":   "smime.p7m",
+	"application/x-pkcs7-mime": "smime.p7m",
+	"message/rfc822":           "Forwarded message.eml",
+	"text/calendar":            "invite.ics",
+	"text/vcard":               "contact.vcf",
+	"text/x-vcard":             "contact.vcf",
+
+	// Bodies, their alternatives and parts that only describe the others
+	"application/pgp-encrypted":        "",
+	"application/pgp-signature":        "",
+	"application/pkcs7-signature":      "",
+	"application/x-pkcs7-signature":    "",
+	"message/delivery-status":          "",
+	"message/disposition-notification": "",
+	"text/enriched":                    "",
+	"text/html":                        "",
+	"text/plain":                       "",
+	"text/rfc822-headers":              "",
+	"text/watch-html":                  "",
+	"text/x-amp-html":                  "",
+}
+
+var generatedPartExtensions = map[string]string{
+	"jpeg":    "jpg",
+	"svg+xml": "svg",
+}
+
+// GeneratedPartName is the filename a part sent without one goes by, so that
+// it is listed, opened and forwarded as an attachment like any other. Parts
+// that aren't content to open have none.
+func GeneratedPartName(mediaType string) string {
+	if name, ok := generatedPartNames[mediaType]; ok {
+		return name
+	}
+
+	kind, subtype, _ := strings.Cut(mediaType, "/")
+	switch kind {
+	case "image", "audio", "video":
+		extension, ok := generatedPartExtensions[subtype]
+		if !ok {
+			extension = strings.TrimPrefix(subtype, "x-")
+		}
+		if extension == "" || strings.ContainsAny(extension, ".+") {
+			return kind
+		}
+		return kind + "." + extension
+	case "text":
+		return "attachment.txt"
+	}
+	return "attachment"
+}
+
 // ExtractBodyParts walks an IMAP BodyStructure and produces the flat Parts
 // list plus the preferred text, HTML, and display parts. The first non
 // attachment text and HTML parts win: clients like Apple Mail interleave inline
@@ -75,10 +134,21 @@ func NewBodyPartFromStructure(id []int, bs *imap.BodyStructureSinglePart) BodyPa
 // first holds the body. The display heuristic picks the text part over HTML when
 // their sizes are within 3x (an email with only <p>-wrapped plaintext is treated
 // as plain).
+//
+// A message with no body of its own shows what it does carry instead: the
+// one text or HTML file attached to it, else the body of the one message
+// forwarded as an attachment.
 func ExtractBodyParts(bs imap.BodyStructure) (parts []BodyPart, textPart, htmlPart, displayPart *BodyPart) {
 	if bs == nil {
 		return nil, nil, nil, nil
 	}
+
+	type forwardedMessage struct {
+		path []int
+		body imap.BodyStructure
+	}
+	var attachedBodies []BodyPart
+	var forwarded []forwardedMessage
 
 	bs.Walk(func(path []int, body imap.BodyStructure) bool {
 		bstruct, ok := body.(*imap.BodyStructureSinglePart)
@@ -87,7 +157,14 @@ func ExtractBodyParts(bs imap.BodyStructure) (parts []BodyPart, textPart, htmlPa
 		}
 		bPart := NewBodyPartFromStructure(path, bstruct)
 		parts = append(parts, bPart)
+		if bstruct.MessageRFC822 != nil && bstruct.MessageRFC822.BodyStructure != nil {
+			forwarded = append(forwarded, forwardedMessage{slices.Clone(path), bstruct.MessageRFC822.BodyStructure})
+		}
+		isBody := bPart.Type == "text/plain" || bPart.Type == "text/html"
 		if isAttachment(bstruct) {
+			if isBody {
+				attachedBodies = append(attachedBodies, bPart)
+			}
 			return true
 		}
 		switch {
@@ -98,6 +175,19 @@ func ExtractBodyParts(bs imap.BodyStructure) (parts []BodyPart, textPart, htmlPa
 		}
 		return true
 	})
+
+	if textPart == nil && htmlPart == nil {
+		switch {
+		case len(attachedBodies) == 1 && attachedBodies[0].Type == "text/plain":
+			textPart = &attachedBodies[0]
+		case len(attachedBodies) == 1:
+			htmlPart = &attachedBodies[0]
+		case len(forwarded) == 1:
+			_, innerText, innerHTML, _ := ExtractBodyParts(forwarded[0].body)
+			textPart = nestedBodyPart(forwarded[0].path, innerText)
+			htmlPart = nestedBodyPart(forwarded[0].path, innerHTML)
+		}
+	}
 
 	switch {
 	case htmlPart == nil:
@@ -110,6 +200,18 @@ func ExtractBodyParts(bs imap.BodyStructure) (parts []BodyPart, textPart, htmlPa
 		displayPart = htmlPart
 	}
 	return
+}
+
+// nestedBodyPart addresses a part of a forwarded message from the message it
+// is attached to, where its parts are numbered beneath the attachment's own.
+func nestedBodyPart(path []int, part *BodyPart) *BodyPart {
+	if part == nil {
+		return nil
+	}
+	nested := *part
+	nested.PartID = append(slices.Clone(path), part.PartID...)
+	nested.PartStr = util.PartIDToString(nested.PartID)
+	return &nested
 }
 
 func isAttachment(bs *imap.BodyStructureSinglePart) bool {

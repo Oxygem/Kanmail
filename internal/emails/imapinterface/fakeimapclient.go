@@ -876,6 +876,100 @@ func fakeMessageAttachments(msg *fakeMessage) []fakeAttachment {
 	return nil
 }
 
+// fakeBodyStructure describes a message as a server would: a text and an HTML
+// part followed by its attachments, unless it is one of the shapes that has no
+// body of its own.
+func fakeBodyStructure(msg *fakeMessage) imap.BodyStructure {
+	text := func(subtype string) *imap.BodyStructureSinglePart {
+		return &imap.BodyStructureSinglePart{Type: "text", Subtype: subtype, Encoding: "7BIT", Size: msg.size}
+	}
+
+	var attachments []imap.BodyStructure
+	for _, attachment := range fakeMessageAttachments(msg) {
+		mediaType, subtype, _ := strings.Cut(attachment.Type, "/")
+		attachments = append(attachments, &imap.BodyStructureSinglePart{
+			Type:        mediaType,
+			Subtype:     subtype,
+			Encoding:    "BASE64",
+			Description: attachment.Filename,
+			Size:        uint32(len(fakeAttachmentBytes(attachment))),
+		})
+	}
+
+	switch msg.structure {
+	case "attachments":
+		return &imap.BodyStructureMultiPart{Subtype: "mixed", Children: attachments}
+	case "encrypted":
+		return &imap.BodyStructureMultiPart{Subtype: "encrypted", Children: []imap.BodyStructure{
+			&imap.BodyStructureSinglePart{Type: "application", Subtype: "pgp-encrypted", Encoding: "7BIT", Size: 12},
+			&imap.BodyStructureSinglePart{
+				Type:     "application",
+				Subtype:  "octet-stream",
+				Params:   map[string]string{"name": "encrypted.asc"},
+				Encoding: "7BIT",
+				Size:     msg.size,
+			},
+		}}
+	case "forwarded":
+		return &imap.BodyStructureMultiPart{Subtype: "mixed", Children: []imap.BodyStructure{
+			&imap.BodyStructureSinglePart{
+				Type:          "message",
+				Subtype:       "rfc822",
+				Encoding:      "7BIT",
+				Size:          msg.size,
+				MessageRFC822: &imap.BodyStructureMessageRFC822{BodyStructure: text("plain")},
+			},
+		}}
+	case "attached":
+		html := text("html")
+		html.Extended = &imap.BodyStructureSinglePartExt{Disposition: &imap.BodyStructureDisposition{
+			Value:  "attachment",
+			Params: map[string]string{"filename": "message.html"},
+		}}
+		return html
+	}
+
+	return &imap.BodyStructureMultiPart{
+		Children: append([]imap.BodyStructure{text("plain"), text("html")}, attachments...),
+	}
+}
+
+// fakeBodySection is the content of one part of the structure above
+func fakeBodySection(msg *fakeMessage, part []int) []byte {
+	attachment := func(index int) []byte {
+		if attachments := fakeMessageAttachments(msg); index >= 0 && index < len(attachments) {
+			return fakeAttachmentBytes(attachments[index])
+		}
+		return []byte(msg.content)
+	}
+
+	switch msg.structure {
+	case "attachments":
+		if len(part) == 1 {
+			return attachment(part[0] - 1)
+		}
+	case "encrypted":
+		if slices.Equal(part, []int{1}) {
+			return []byte("Version: 1\r\n")
+		}
+		return []byte("-----BEGIN PGP MESSAGE-----\r\n\r\nhQEMA0tGPFlbbcYJAQf+\r\n-----END PGP MESSAGE-----\r\n")
+	case "forwarded":
+		if slices.Equal(part, []int{1}) {
+			return []byte("Subject: " + msg.envelope.Subject + "\r\n\r\n" + msg.content)
+		}
+	case "attached":
+		return fakeMessageHTML(msg.content)
+	default:
+		switch {
+		case slices.Equal(part, []int{2}):
+			return fakeMessageHTML(msg.content)
+		case len(part) == 1 && part[0] > 2:
+			return attachment(part[0] - 3)
+		}
+	}
+	return []byte(msg.content)
+}
+
 var (
 	fakeAttachmentCache = map[string][]byte{}
 	fakeAttachmentLock  sync.Mutex
@@ -887,7 +981,8 @@ func fakeAttachmentBytes(attachment fakeAttachment) []byte {
 	fakeAttachmentLock.Lock()
 	defer fakeAttachmentLock.Unlock()
 
-	if data, ok := fakeAttachmentCache[attachment.Filename]; ok {
+	key := attachment.Type + ":" + attachment.Filename
+	if data, ok := fakeAttachmentCache[key]; ok {
 		return data
 	}
 
@@ -897,7 +992,7 @@ func fakeAttachmentBytes(attachment fakeAttachment) []byte {
 	}
 
 	data := []byte(base64.StdEncoding.EncodeToString(raw))
-	fakeAttachmentCache[attachment.Filename] = data
+	fakeAttachmentCache[key] = data
 	return data
 }
 
@@ -1003,55 +1098,21 @@ func (c *FakeIMAPClient) Fetch(numSet imap.NumSet, options *imap.FetchOptions) F
 	var messages []*imapclient.FetchMessageBuffer
 	for _, uid := range uids {
 		msg := allMessages[uid]
-		parts := []imap.BodyStructure{
-			&imap.BodyStructureSinglePart{
-				Type:     "text",
-				Subtype:  "plain",
-				Encoding: "7BIT",
-				Size:     uint32(msg.size),
-			},
-			&imap.BodyStructureSinglePart{
-				Type:     "text",
-				Subtype:  "html",
-				Encoding: "7BIT",
-				Size:     uint32(msg.size),
-			},
-		}
-		for _, attachment := range fakeMessageAttachments(msg) {
-			mediaType, subtype, _ := strings.Cut(attachment.Type, "/")
-			parts = append(parts, &imap.BodyStructureSinglePart{
-				Type:        mediaType,
-				Subtype:     subtype,
-				Encoding:    "BASE64",
-				Description: attachment.Filename,
-				Size:        uint32(len(fakeAttachmentBytes(attachment))),
-			})
-		}
-
 		fetchMsg := &imapclient.FetchMessageBuffer{
-			UID:        msg.uid,
-			Flags:      slices.Clone(msg.flags),
-			RFC822Size: int64(msg.size),
-			Envelope:   msg.envelope,
-			BodyStructure: &imap.BodyStructureMultiPart{
-				Children: parts,
-			},
+			UID:           msg.uid,
+			Flags:         slices.Clone(msg.flags),
+			RFC822Size:    int64(msg.size),
+			Envelope:      msg.envelope,
+			BodyStructure: fakeBodyStructure(msg),
 		}
 
 		// Add sample body sections if requested
 		if options.BodySection != nil {
 			fetchMsg.BodySection = make([]imapclient.FetchBodySectionBuffer, len(options.BodySection))
 			for i, section := range options.BodySection {
-				bytes := []byte(msg.content)
-				switch {
-				case section.Specifier == imap.PartSpecifierHeader:
+				bytes := fakeBodySection(msg, section.Part)
+				if section.Specifier == imap.PartSpecifierHeader {
 					bytes = fakeMessageHeaderBytes(msg)
-				case slices.Equal(section.Part, []int{2}):
-					bytes = fakeMessageHTML(msg.content)
-				case len(section.Part) == 1 && section.Part[0] > 2:
-					if attachments := fakeMessageAttachments(msg); section.Part[0]-3 < len(attachments) {
-						bytes = fakeAttachmentBytes(attachments[section.Part[0]-3])
-					}
 				}
 				fetchMsg.BodySection[i] = imapclient.FetchBodySectionBuffer{
 					Section: section,

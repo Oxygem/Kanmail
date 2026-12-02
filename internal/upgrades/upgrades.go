@@ -40,6 +40,7 @@ var All = []Upgrade{
 	{Name: "001-backfill-attachments", Run: noopUpgrade},
 	{Name: "002-backfill-search-rows", Run: noopUpgrade},
 	{Name: "003-refetch-ambiguous-body-parts", Run: refetchAmbiguousBodyParts},
+	{Name: "004-refetch-unreachable-parts", Run: refetchUnreachableParts},
 	// future upgrades...
 }
 

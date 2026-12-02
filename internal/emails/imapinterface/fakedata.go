@@ -37,6 +37,11 @@ type fakeEmail struct {
 	// Attachments are served as real parts: images as generated PNGs, anything
 	// else as placeholder bytes
 	Attachments []fakeAttachment `json:"attachments"`
+	// Structure swaps the usual text and HTML body for a message without one
+	// of its own: "attachments" (nothing but its attachments), "encrypted"
+	// (PGP/MIME), "forwarded" (the content as a message attached to an empty
+	// one) or "attached" (the content as an HTML file attachment)
+	Structure string `json:"structure"`
 }
 
 type fakeAttachment struct {

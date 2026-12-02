@@ -86,6 +86,12 @@ function getThreadMessageLocations(thread: Thread): Map<string, messageLocation>
   return locations;
 }
 
+// The part shown as a message's body, which a message with no text of its own
+// or anything to stand in for it doesn't have
+export function getBodyPart(message: IEmail): BodyPart | null {
+  return message.partHTML || message.partDisplay || null;
+}
+
 // For a thread collect a mapping of folder -> []uid to fetch email content
 function getFolderUidsForThread(thread: Thread, locations: Map<string, messageLocation>): folderUids {
   return _.reduce(
@@ -96,10 +102,14 @@ function getFolderUidsForThread(thread: Thread, locations: Map<string, messageLo
         return memo;
       }
 
+      const part = getBodyPart(message);
+      if (!part) {
+        return memo;
+      }
+
       if (!memo.has(location.folderName)) {
         memo.set(location.folderName, {});
       }
-      const part = message.partHTML || message.partDisplay || new BodyPart();
       memo.get(location.folderName)![location.uid] = {
         part: part,
         accountMessageId: message.accountMessageId,

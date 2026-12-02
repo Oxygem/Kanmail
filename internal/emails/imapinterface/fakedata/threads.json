@@ -232,6 +232,93 @@
           "subject": "Re: Follow-up on the homepage redesign, pricing table changes, testimonials placement, the launch email copy and the timeline for the second phase of the project",
           "content": "All noted, I'll send a timeline tomorrow."
         }
+      ],
+      [
+        {
+          "folder": "inbox",
+          "ago": "2h",
+          "unread": true,
+          "from": "Office Printer <printer@oxygem.com>",
+          "subject": "Scan from the office printer",
+          "content": "",
+          "structure": "attachments",
+          "attachments": [
+            {
+              "filename": "scan-0042.pdf",
+              "type": "application/pdf"
+            }
+          ]
+        }
+      ],
+      [
+        {
+          "folder": "inbox",
+          "ago": "3h",
+          "unread": false,
+          "from": "Ana Lima <ana@gmail.example>",
+          "subject": "The view from the new office",
+          "content": "",
+          "structure": "attachments",
+          "attachments": [
+            {
+              "filename": "",
+              "type": "image/jpeg"
+            }
+          ]
+        }
+      ],
+      [
+        {
+          "folder": "inbox",
+          "ago": "4h",
+          "unread": false,
+          "from": "Malcolm Reyes <malcolm@lodash.com>",
+          "subject": "Contract terms",
+          "content": "",
+          "structure": "encrypted"
+        }
+      ],
+      [
+        {
+          "folder": "inbox",
+          "ago": "5h",
+          "unread": false,
+          "from": "Jasmin Ortiz <jasmin@vite.dev>",
+          "subject": "Fwd: Venue confirmation",
+          "content": "Hi Jasmin,\n\nConfirming the venue for the 14th: the upstairs room is yours from 6pm, and we can seat 40.\n\nParking is behind the building.\n\nDana",
+          "structure": "forwarded"
+        }
+      ],
+      [
+        {
+          "folder": "inbox",
+          "ago": "7h",
+          "unread": false,
+          "from": "Crumb & Co <billing@crumbandco.com>",
+          "subject": "Your receipt",
+          "content": "Thanks for your order.\n\nTwo loaf tins and a cooling rack, paid in full.",
+          "structure": "attached"
+        }
+      ],
+      [
+        {
+          "folder": "inbox",
+          "ago": "8h",
+          "unread": false,
+          "from": "Tom Becker <tom@sqlite.org>",
+          "subject": "Kickoff invite",
+          "content": "Invite attached, plus the message it came from.",
+          "attachments": [
+            {
+              "filename": "",
+              "type": "text/calendar"
+            },
+            {
+              "filename": "",
+              "type": "message/rfc822"
+            }
+          ]
+        }
       ]
     ]
   }
