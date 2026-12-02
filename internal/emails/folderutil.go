@@ -177,8 +177,8 @@ func (f *Folder) decodePart(ctx context.Context, in bodyPartResp) []byte {
 
 	// Decode body
 	switch strings.ToUpper(in.Encoding) {
-	case "7BIT", "8BIT":
-		// ASCII, good as-is
+	case "7BIT", "8BIT", "BINARY":
+		// Not encoded, good as-is
 		d = in.Bytes
 	case "BASE64":
 		d, err = decodeBase64(in.Bytes)
