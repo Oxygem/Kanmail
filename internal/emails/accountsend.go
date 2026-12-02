@@ -42,17 +42,38 @@ type SendOptions struct {
 	Attachments []SendAttachment `json:"attachments,omitempty"`
 
 	ReplyingTo *types.Email `json:"replyingTo,omitempty"`
+
+	// The saved draft the message was composed from. It carries the thread the
+	// message belongs to, and is removed once the message is sent or saved again.
+	Draft *types.Email `json:"draft,omitempty"`
 }
 
-func (a *Account) SendEmail(ctx context.Context, options SendOptions) (*types.Email, error) {
-	if len(options.To) == 0 {
-		return nil, errors.New("no to addresses specified")
-	}
+// Draft is a saved draft loaded back for editing
+type Draft struct {
+	Email *types.Email `json:"email"`
+	// The body as it was written rather than cleaned for display, see
+	// Folder.FetchEmailAndSource
+	HTML        string           `json:"html"`
+	Attachments []SendAttachment `json:"attachments"`
+}
 
+// threadReferences is the chain of message IDs the message follows on from,
+// oldest first, ending with the one it replies to.
+func (o SendOptions) threadReferences() []string {
+	switch {
+	case o.ReplyingTo != nil:
+		return append(slices.Clone(o.ReplyingTo.References), o.ReplyingTo.MessageID)
+	case o.Draft != nil:
+		return o.Draft.References
+	default:
+		return nil
+	}
+}
+
+func newMessageHeader(options SendOptions, date time.Time) mail.Header {
 	var header mail.Header
 
-	sentAt := time.Now()
-	header.SetDate(sentAt)
+	header.SetDate(date)
 	header.GenerateMessageIDWithHostname("com.oxygem.kanmail")
 
 	header.SetSubject(options.Subject)
@@ -62,12 +83,60 @@ func (a *Account) SendEmail(ctx context.Context, options SendOptions) (*types.Em
 	header.SetAddressList("From", []*mail.Address{options.From.MailAddress()})
 
 	// https://datatracker.ietf.org/doc/html/rfc5322#section-3.6.4
-	if options.ReplyingTo != nil {
-		// "The "In-Reply-To:" field will contain the contents of the "Message-ID:" field of the message to which this one is a reply (the "parent message")."
-		header.SetMsgIDList("In-Reply-To", []string{options.ReplyingTo.MessageID})
-		// "The "References:" field will contain the contents of the parent's "References:" field (if any) followed by the contents of the parent's "Message-ID:" field (if any).""
-		header.SetMsgIDList("References", append(options.ReplyingTo.References, options.ReplyingTo.MessageID))
+	// In-Reply-To is the message being replied to, References is that message's
+	// own References followed by its ID.
+	if references := options.threadReferences(); len(references) > 0 {
+		header.SetMsgIDList("In-Reply-To", references[len(references)-1:])
+		header.SetMsgIDList("References", references)
 	}
+
+	return header
+}
+
+// describeMessage is the email a fetch of a message we just wrote would return.
+// The body parts are derived from its bytes with the same extractor folder.go
+// runs on fetched mail, keeping Parts/PartText/PartHTML/PartDisplay consistent
+// so the frontend can reload it like any other email.
+func (a *Account) describeMessage(
+	options SendOptions,
+	header mail.Header,
+	raw []byte,
+	date time.Time,
+) (*types.Email, error) {
+	bodyStructure, err := bodyStructureFromMessage(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to derive body structure from message: %w", err)
+	}
+	parts, textPart, htmlPart, displayPart := types.ExtractBodyParts(bodyStructure)
+	messageID, _ := header.MessageID()
+
+	return &types.Email{
+		AccountID:   a.ID,
+		Size:        int64(len(raw)),
+		Date:        date,
+		Subject:     options.Subject,
+		Excerpt:     makeSentExcerpt(options.Text, options.HTML),
+		From:        []types.Address{options.From},
+		To:          options.To,
+		CC:          options.Cc,
+		BCC:         options.Bcc,
+		ReplyTo:     []types.Address{options.From},
+		MessageID:   messageID,
+		References:  options.threadReferences(),
+		Parts:       parts,
+		PartText:    textPart,
+		PartHTML:    htmlPart,
+		PartDisplay: displayPart,
+	}, nil
+}
+
+func (a *Account) SendEmail(ctx context.Context, options SendOptions) (*types.Email, error) {
+	if len(options.To) == 0 {
+		return nil, errors.New("no to addresses specified")
+	}
+
+	sentAt := time.Now()
+	header := newMessageHeader(options, sentAt)
 
 	b, err := writeMessage(header, options)
 	if err != nil {
@@ -85,14 +154,15 @@ func (a *Account) SendEmail(ctx context.Context, options SendOptions) (*types.Em
 		}
 	}
 
-	// Derive an imap.BodyStructure from the bytes we just wrote, then reuse the
-	// same extractor that folder.go runs on fetched mail — keeps Parts/PartText/
-	// PartHTML/PartDisplay consistent so the frontend can reload the sent email.
-	bodyStructure, err := bodyStructureFromMessage(b.Bytes())
+	sentFolder := a.resolveFolderName("sent")
+	sentFlags := []imap.Flag{imap.FlagSeen}
+
+	sentEmail, err := a.describeMessage(options, header, b.Bytes(), sentAt)
 	if err != nil {
-		return nil, fmt.Errorf("failed to derive body structure from sent message: %w", err)
+		return nil, err
 	}
-	parts, textPart, htmlPart, displayPart := types.ExtractBodyParts(bodyStructure)
+	sentEmail.FolderName = sentFolder
+	sentEmail.Flags = sentFlags
 
 	toAddrs := smtpRecipients(options)
 
@@ -118,37 +188,9 @@ func (a *Account) SendEmail(ctx context.Context, options SendOptions) (*types.Em
 		return nil, fmt.Errorf("failed to send email: %w", err)
 	}
 
-	messageID, _ := header.MessageID()
-	sentFolder := a.resolveFolderName("sent")
-
-	sentEmail := &types.Email{
-		AccountID:   a.ID,
-		FolderName:  sentFolder,
-		UID:         0,
-		Flags:       []imap.Flag{imap.FlagSeen},
-		Size:        int64(b.Len()),
-		Date:        sentAt,
-		Subject:     options.Subject,
-		Excerpt:     makeSentExcerpt(options.Text, options.HTML),
-		From:        []types.Address{options.From},
-		To:          options.To,
-		CC:          options.Cc,
-		BCC:         options.Bcc,
-		ReplyTo:     []types.Address{options.From},
-		MessageID:   messageID,
-		Parts:       parts,
-		PartText:    textPart,
-		PartHTML:    htmlPart,
-		PartDisplay: displayPart,
-	}
-	if options.ReplyingTo != nil {
-		sentEmail.References = append(sentEmail.References, options.ReplyingTo.References...)
-		sentEmail.References = append(sentEmail.References, options.ReplyingTo.MessageID)
-	}
-
 	if a.Settings.SaveSentCopies && sentFolder != "" {
 		log.Debug().Msg("Saving email")
-		if uid, err := a.GetFolder("sent").AppendEmail(ctx, savedCopy); err != nil {
+		if uid, err := a.GetFolder("sent").AppendEmail(ctx, savedCopy, sentFlags...); err != nil {
 			// Log, but don't return an error here,  we don't want the user to re-try as it'll be
 			// a double-send which is worse.
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to save email after sending")
@@ -158,6 +200,46 @@ func (a *Account) SendEmail(ctx context.Context, options SendOptions) (*types.Em
 	}
 
 	return sentEmail, nil
+}
+
+// SaveDraft stores the message in the drafts folder as it stands, finished or
+// not, to carry on with later. Unlike a sent message nothing is required of it.
+func (a *Account) SaveDraft(ctx context.Context, options SendOptions) (*types.Email, error) {
+	savedAt := time.Now()
+	header := newMessageHeader(options, savedAt)
+	header.SetAddressList("Bcc", options.Bcc.MailAddresses())
+
+	b, err := writeMessage(header, options)
+	if err != nil {
+		return nil, err
+	}
+
+	folder := a.GetFolder("drafts")
+	flags := []imap.Flag{imap.FlagDraft, imap.FlagSeen}
+
+	draft, err := a.describeMessage(options, header, b.Bytes(), savedAt)
+	if err != nil {
+		return nil, err
+	}
+	draft.FolderName = folder.Name
+	draft.Flags = flags
+
+	if draft.UID, err = folder.AppendEmail(ctx, b, flags...); err != nil {
+		return nil, fmt.Errorf("failed to save draft: %w", err)
+	}
+
+	// Only a server with UIDPLUS says which UID it gave the draft, and without
+	// one the draft can't be replaced by the next save or removed once sent
+	if draft.UID == 0 {
+		found, _, err := folder.SearchMessageIDs(ctx, []string{draft.MessageID})
+		if saved := found[draft.MessageID]; saved != nil {
+			draft.UID = saved.UID
+		} else {
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Saved draft but could not find its UID")
+		}
+	}
+
+	return draft, nil
 }
 
 // smtpRecipients is everyone the message is delivered to, Bcc included
@@ -184,7 +266,9 @@ func writeMessage(header mail.Header, options SendOptions) (bytes.Buffer, error)
 		return b, err
 	}
 
-	if options.Text != "" {
+	// An alternative with no parts isn't a valid message, so one without any
+	// body at all (a draft so far only addressed, say) gets an empty text part
+	if options.Text != "" || options.HTML == "" {
 		var h mail.InlineHeader
 		h.SetContentType("text/plain", nil)
 		w, err := iw.CreatePart(h)

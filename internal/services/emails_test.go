@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"os"
 	"path"
+	"path/filepath"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
@@ -52,7 +54,12 @@ func newTestEmailsService(t *testing.T, folders ...string) (*EmailsService, type
 		caches:   testCaches,
 		accounts: map[types.AccountID]*emails.Account{settings.ID: account},
 	}
-	return &EmailsService{log: zerolog.Nop(), accounts: accounts}, settings.ID, key
+	service := &EmailsService{
+		log:            zerolog.Nop(),
+		accounts:       accounts,
+		emitFolderSync: func(types.AccountID, types.FolderName) {},
+	}
+	return service, settings.ID, key
 }
 
 func appendTestMessage(t *testing.T, key, folder, messageID string) {
@@ -128,4 +135,169 @@ func TestCrossFolderLabellingIsStable(t *testing.T) {
 		require.Len(t, found, 1)
 		assert.Equal(t, types.FolderName("trash"), found[0].FolderAliasName)
 	}
+}
+
+// draftSubjects is what the server has in the drafts mailbox, read as another
+// client would rather than through the account's own caches
+func draftSubjects(t *testing.T, key string) []string {
+	t.Helper()
+	client := imapinterface.NewFakeIMAPClient(key)
+	_, err := client.Select("INBOX.drafts", nil).Wait()
+	require.NoError(t, err)
+
+	found, err := client.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
+	require.NoError(t, err)
+	messages, err := client.Fetch(imap.UIDSetNum(found.AllUIDs()...), &imap.FetchOptions{Envelope: true}).Collect()
+	require.NoError(t, err)
+
+	subjects := make([]string, len(messages))
+	for i, message := range messages {
+		subjects[i] = message.Envelope.Subject
+	}
+	return subjects
+}
+
+// Saving a draft again replaces the one it was opened from rather than piling
+// up a copy per save, and tells the frontend the drafts folder changed
+func TestSaveDraftReplacesTheDraftItCameFrom(t *testing.T) {
+	service, accountID, key := newTestEmailsService(t, "INBOX", "INBOX.Sent")
+	ctx := t.Context()
+
+	var synced []types.FolderName
+	service.emitFolderSync = func(_ types.AccountID, folder types.FolderName) {
+		synced = append(synced, folder)
+	}
+
+	options := emails.SendOptions{
+		Subject: "First version",
+		HTML:    "<div>One</div>",
+		From:    types.Address{Email: "me@example.com"},
+	}
+	first, err := service.SaveDraft(ctx, accountID, options)
+	require.NoError(t, err)
+	assert.Equal(t, types.FolderName("drafts"), first.FolderAliasName)
+	assert.Equal(t, []string{"First version"}, draftSubjects(t, key))
+	assert.Equal(t, []types.FolderName{"drafts"}, synced)
+
+	options.Subject = "Second version"
+	options.Draft = first
+	second, err := service.SaveDraft(ctx, accountID, options)
+	require.NoError(t, err)
+	assert.NotEqual(t, first.UID, second.UID)
+	assert.Equal(t, []string{"Second version"}, draftSubjects(t, key))
+	assert.Equal(t, []types.FolderName{"drafts", "drafts"}, synced)
+}
+
+// Sending a draft leaves nothing behind in the drafts folder
+func TestSendEmailRemovesTheDraftItCameFrom(t *testing.T) {
+	service, accountID, key := newTestEmailsService(t, "INBOX", "INBOX.Sent")
+	ctx := t.Context()
+
+	options := emails.SendOptions{
+		Subject: "Ready to go",
+		HTML:    "<div>Done</div>",
+		From:    types.Address{Email: "me@example.com"},
+		To:      types.Addresses{{Email: "to@example.com"}},
+	}
+	_, err := service.SaveDraft(ctx, accountID, emails.SendOptions{Subject: "Unrelated"})
+	require.NoError(t, err)
+	draft, err := service.SaveDraft(ctx, accountID, options)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"Unrelated", "Ready to go"}, draftSubjects(t, key))
+
+	var synced []types.FolderName
+	service.emitFolderSync = func(_ types.AccountID, folder types.FolderName) {
+		synced = append(synced, folder)
+	}
+
+	options.Draft = draft
+	sent, err := service.SendEmail(ctx, accountID, options)
+	require.NoError(t, err)
+	assert.Equal(t, types.FolderName("sent"), sent.FolderAliasName)
+	assert.Equal(t, []string{"Unrelated"}, draftSubjects(t, key))
+	assert.Equal(t, []types.FolderName{"sent", "drafts"}, synced)
+}
+
+// A send that fails must leave the draft where it was
+func TestFailedSendKeepsTheDraft(t *testing.T) {
+	service, accountID, key := newTestEmailsService(t, "INBOX", "INBOX.Sent")
+	ctx := t.Context()
+
+	options := emails.SendOptions{
+		Subject: "No recipients yet",
+		From:    types.Address{Email: "me@example.com"},
+	}
+	draft, err := service.SaveDraft(ctx, accountID, options)
+	require.NoError(t, err)
+
+	options.Draft = draft
+	_, err = service.SendEmail(ctx, accountID, options)
+	require.Error(t, err)
+	assert.Equal(t, []string{"No recipients yet"}, draftSubjects(t, key))
+}
+
+// Opening a draft gives the editor everything to carry on: who it was to, the
+// body as written and the attachments back on disk to be sent again
+func TestGetDraftRestoresTheMessage(t *testing.T) {
+	service, accountID, _ := newTestEmailsService(t, "INBOX", "INBOX.Sent")
+	ctx := t.Context()
+
+	attachmentPath := path.Join(t.TempDir(), "notes.txt")
+	require.NoError(t, os.WriteFile(attachmentPath, []byte("attached"), 0o644))
+	html := `<div>Body</div><div class="kanmail-signature">Me</div>`
+
+	saved, err := service.SaveDraft(ctx, accountID, emails.SendOptions{
+		Subject: "With attachment",
+		HTML:    html,
+		From:    types.Address{Name: "Me", Email: "me@example.com"},
+		To:      types.Addresses{{Email: "to@example.com"}},
+		Cc:      types.Addresses{{Email: "cc@example.com"}},
+		Bcc:     types.Addresses{{Email: "bcc@example.com"}},
+		Attachments: []emails.SendAttachment{{
+			Path:        attachmentPath,
+			Filename:    "notes.txt",
+			ContentType: "text/plain",
+		}},
+	})
+	require.NoError(t, err)
+
+	draft, err := service.GetDraft(ctx, accountID, "drafts", saved.UID)
+	require.NoError(t, err)
+	assert.Equal(t, "With attachment", draft.Email.Subject)
+	assert.Equal(t, types.FolderName("drafts"), draft.Email.FolderAliasName)
+	assert.Equal(t, saved.UID, draft.Email.UID)
+	assert.Equal(t, html, draft.HTML)
+	require.Len(t, draft.Email.To, 1)
+	assert.Equal(t, "to@example.com", draft.Email.To[0].Email)
+	require.Len(t, draft.Email.CC, 1)
+	assert.Equal(t, "cc@example.com", draft.Email.CC[0].Email)
+	require.Len(t, draft.Email.BCC, 1)
+	assert.Equal(t, "bcc@example.com", draft.Email.BCC[0].Email)
+
+	require.Len(t, draft.Attachments, 1)
+	assert.Equal(t, "notes.txt", draft.Attachments[0].Filename)
+	assert.FileExists(t, draft.Attachments[0].Path)
+	t.Cleanup(func() { cleanupForwardAttachment(draft.Attachments[0].Path) })
+}
+
+// Most drafts have no attachments, and opening one must not leave an empty
+// staging directory behind each time
+func TestGetDraftWithoutAttachmentsStagesNothing(t *testing.T) {
+	service, accountID, _ := newTestEmailsService(t, "INBOX", "INBOX.Sent")
+	ctx := t.Context()
+
+	saved, err := service.SaveDraft(ctx, accountID, emails.SendOptions{Subject: "Plain", HTML: "<div>Body</div>"})
+	require.NoError(t, err)
+
+	staged := func() []string {
+		dirs, err := filepath.Glob(filepath.Join(os.TempDir(), forwardAttachmentDirPattern+"*"))
+		require.NoError(t, err)
+		return dirs
+	}
+	before := staged()
+
+	draft, err := service.GetDraft(ctx, accountID, "drafts", saved.UID)
+	require.NoError(t, err)
+	assert.Empty(t, draft.Attachments)
+	assert.Equal(t, before, staged())
 }

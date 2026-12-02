@@ -358,13 +358,24 @@ section#new-email {
 
   }
 
-  .btn-cancel {
+  .btn-cancel,
+  .btn-save {
     .km-btn-ghost-skin();
     height: 36px;
     padding: 0 16px;
     font-size: @textSize;
     font-weight: 600;
     border-radius: var(--r-md);
+  }
+
+  .btn-save {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+
+    i {
+      color: var(--muted);
+    }
   }
 }
 

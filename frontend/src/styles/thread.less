@@ -356,6 +356,15 @@ section#thread {
         color: var(--ink);
       }
 
+      .draft-label {
+        flex: none;
+        padding: 1px 8px;
+        border-radius: 99px;
+        background: var(--label);
+        color: var(--label-ink);
+        font-size: 12px;
+      }
+
       .starred {
         color: var(--brand-pink);
         fill: currentColor;
@@ -806,6 +815,17 @@ section#thread {
           color: var(--ink);
         }
       }
+    }
+
+    .mode-label {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px 4px 2px;
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 600;
     }
 
     button.mode-btn {

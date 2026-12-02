@@ -8,7 +8,7 @@ import { ALIAS_FOLDERS, INBOX } from "../../constants.ts";
 import keyboard from "../../keyboard.ts";
 import { getColumnStore } from "../../stores/columns.ts";
 import commandStore from "../../stores/command.ts";
-import { Thread } from "../../stores/emails/base.ts";
+import { IEmail, Thread } from "../../stores/emails/base.ts";
 import { getEmailStore } from "../../stores/emails/controller.ts";
 import mainEmailStore from "../../stores/emails/main.ts";
 import requestStore from "../../stores/request.ts";
@@ -17,6 +17,7 @@ import threadStore from "../../stores/thread.ts";
 import { trackEvent } from "../../util/analytics.ts";
 import { buildMovePage } from "../../util/commands.tsx";
 import { endThreadDrag, startThreadDrag } from "../../util/dnd.ts";
+import { isDraft, openDraft } from "../../util/send.ts";
 import {
   capitalizeFirstLetter,
   formatAddress,
@@ -52,6 +53,14 @@ function getThreadFolderMessageIds(thread) {
     },
     {}
   );
+}
+
+function isInAnyFolder(message: IEmail): boolean {
+  return Boolean(message.welcome) || !_.isEmpty(message.folderUids);
+}
+
+function getThreadMessageIds(thread: Thread): string {
+  return _.map(thread, (message) => message.accountMessageId).join();
 }
 
 interface EmailColumnThreadProps {
@@ -115,10 +124,12 @@ export default class EmailColumnThread extends React.Component<
   }
 
   componentDidUpdate(prevProps) {
-    // If we're open and the thread changed, reopen
+    // If we're open and the thread changed, reopen. Comparing the messages
+    // rather than counting them catches one being replaced by another, as a
+    // draft is when it's saved again or sent.
     if (
       this.state.open &&
-      prevProps.thread.length !== this.props.thread.length
+      getThreadMessageIds(prevProps.thread) !== getThreadMessageIds(this.props.thread)
     ) {
       // Mark the emails as read in the global email store
       if (this.state.unread) {
@@ -170,6 +181,12 @@ export default class EmailColumnThread extends React.Component<
     if (this.state.hover) {
       // WHY?
       // keyboard.setThreadComponent(null);
+    }
+
+    // The reader shows a snapshot of the thread, so it has to be told when
+    // there's nothing left of it: a draft that was sent, mail deleted elsewhere
+    if (this.state.open && !_.some(this.props.thread, isInAnyFolder)) {
+      threadStore.close();
     }
   }
 
@@ -410,50 +427,32 @@ export default class EmailColumnThread extends React.Component<
     commandStore.open(buildMovePage(this));
   };
 
-  handleClickReply = (ev) => {
+  openSendWindow(ev, mode: "reply" | "reply-all" | "forward") {
     ev.stopPropagation();
 
     if (this.isWelcome()) {
       return;
     }
 
-    AppService.OpenSendWindow({
-      mode: "reply",
-      accountID: this.props.thread[0].accountID,
-      folderName: this.props.thread[0].folderName,
-      uid: this.props.thread[0].uid,
-    })
-  }
+    const latestMessage = this.props.thread[0];
 
-  handleClickReplyAll = (ev) => {
-    ev.stopPropagation();
-
-    if (this.isWelcome()) {
+    // There's nobody to reply to on our own unsent draft: carry on writing it
+    if (mode !== "forward" && isDraft(latestMessage)) {
+      openDraft(latestMessage);
       return;
     }
 
     AppService.OpenSendWindow({
-      mode: "reply-all",
-      accountID: this.props.thread[0].accountID,
-      folderName: this.props.thread[0].folderName,
-      uid: this.props.thread[0].uid,
+      mode,
+      accountID: latestMessage.accountID,
+      folderName: latestMessage.folderName,
+      uid: latestMessage.uid,
     })
   }
 
-  handleClickForward = (ev) => {
-    ev.stopPropagation();
-
-    if (this.isWelcome()) {
-      return;
-    }
-
-    AppService.OpenSendWindow({
-      mode: "forward",
-      accountID: this.props.thread[0].accountID,
-      folderName: this.props.thread[0].folderName,
-      uid: this.props.thread[0].uid,
-    })
-  }
+  handleClickReply = (ev) => this.openSendWindow(ev, "reply");
+  handleClickReplyAll = (ev) => this.openSendWindow(ev, "reply-all");
+  handleClickForward = (ev) => this.openSendWindow(ev, "forward");
 
   /*
         For every message in this thread, *any folder*, generate a move request

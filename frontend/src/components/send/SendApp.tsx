@@ -3,6 +3,7 @@ import React from "react";
 import Select from "react-select";
 
 import {
+  Draft,
   SendAttachment,
   SendOptions,
 } from "../../../bindings/github.com/oxygem/kanmail/internal/emails/models.ts";
@@ -17,10 +18,11 @@ import settingsStore, { ISettings } from "../../stores/settings.ts";
 import systemStore, { ISystem } from "../../stores/system.ts";
 import { trackEvent } from "../../util/analytics.ts";
 import { stopEventPropagation } from "../../util/element.ts";
-import { restoreRemoteImages } from "../../util/html.ts";
+import { restoreRemoteImages, safeDocumentFromHtml } from "../../util/html.ts";
 import {
   AccountAddressOption,
   AddressOption,
+  addressKey,
   buildReplyRecipients,
   getAccountContactOptions,
   prependIfNotPresent,
@@ -43,6 +45,9 @@ type addressOption = AddressOption;
 type accountAddressOption = AccountAddressOption;
 
 interface ISendAppProps extends ISettings, ISystem {
+  // Saved draft being carried on with, if any
+  draft?: Draft;
+
   // Message we're replying to, if any
   message?: Email;
   messageContent?: string;
@@ -77,6 +82,11 @@ interface ISendAppState {
 
   attachments: SendAttachment[];
 
+  // The copy in the drafts folder, replaced by the next save and removed on send
+  draft: Email | null;
+  // What was last saved, to tell whether there are changes since
+  savedContent: string | null;
+
   isLoadingAttachments: boolean;
   isSending: boolean;
   isSaving: boolean;
@@ -86,6 +96,11 @@ interface ISendAppState {
   showCc: boolean;
   showBcc: boolean;
   formatStates: SquireFormatStates;
+}
+
+// Everything a save stores, as one comparable value
+function getDraftContent(state: ISendAppState): string {
+  return JSON.stringify(_.pick(state, ["accountContact", "to", "cc", "bcc", "subject", "html", "attachments"]));
 }
 
 @subscribe(settingsStore, systemStore)
@@ -113,10 +128,8 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
 
       attachments: [],
 
-      // "Hidden"/uneditable fields
-      // replyToMessageId: null,
-      // replyToMessageReferences: null,
-      // replyToQuoteHtml: null,
+      draft: null,
+      savedContent: null,
 
       isLoadingAttachments: false,
       isSending: false,
@@ -127,7 +140,25 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
       formatStates: defaultFormatStates,
     };
 
-    if (props.message) {
+    const draft = props.draft?.email;
+    if (draft) {
+      state.draft = draft;
+      state.subject = draft.subject;
+
+      const account = _.find(props.accounts, (account) => account.id === draft.accountID);
+      if (account) {
+        const contacts = getAccountContactOptions(account);
+        const from = addressKey(draft.from?.[0]);
+        state.accountContact = _.find(contacts, (option) => addressKey(option.value[1]) === from) || contacts[0];
+      }
+
+      state.to = toAddressOptions(draft.to || []);
+      state.cc = toAddressOptions(draft.cc || []);
+      state.bcc = toAddressOptions(draft.bcc || []);
+      state.showCc = state.cc.length > 0;
+      state.showBcc = state.bcc.length > 0;
+      state.attachments = props.draft!.attachments || [];
+    } else if (props.message) {
       // Figure out subject
       let subject = props.message.subject;
       if (props.mode === "forward") {
@@ -240,8 +271,13 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
   }
 
   handleKeyDown = (ev: KeyboardEvent) => {
-    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+    if (!ev.metaKey && !ev.ctrlKey) {
+      return;
+    }
+    if (ev.key === "Enter") {
       this.handleSendEmail(ev);
+    } else if (ev.key === "s") {
+      this.handleSaveDraft(ev);
     }
   };
 
@@ -263,16 +299,8 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
     }
   };
 
-  handleSendEmail = (ev) => {
-    ev.preventDefault();
-
-    if (this.state.isSending || this.state.isSaving || this.state.isLoadingAttachments) {
-      return;
-    }
-
-    this.setState({ isSending: true, isSentOrSaved: undefined });
-
-    const sendOptions: SendOptions = {
+  getSendOptions(): SendOptions {
+    return {
       subject: this.state.subject,
       html: restoreRemoteImages(this.state.html),
       text: this.state.text,
@@ -282,9 +310,48 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
       bcc: _.map(this.state.bcc, opt => opt.value),
       attachments: this.state.attachments,
       replyingTo: this.props.message,
+      draft: this.state.draft,
     };
+  }
 
-    EmailsService.SendEmail(this.state.accountContact.value[0], sendOptions).then(() => {
+  isBusy(): boolean {
+    return this.state.isSending || this.state.isSaving || this.state.isLoadingAttachments;
+  }
+
+  hasUnsavedChanges(): boolean {
+    return this.state.savedContent !== getDraftContent(this.state);
+  }
+
+  handleSaveDraft = (ev) => {
+    ev.preventDefault();
+
+    if (this.isBusy() || this.state.isSentOrSaved === true) {
+      return;
+    }
+
+    this.setState({ isSaving: true });
+
+    const savedContent = getDraftContent(this.state);
+
+    EmailsService.SaveDraft(this.state.accountContact.value[0], this.getSendOptions()).then((draft) => {
+      trackEvent("SaveDraft");
+      this.setState({ isSaving: false, draft, savedContent });
+    }).catch(e => {
+      this.setState({ isSaving: false });
+      requestStore.addError("Failed to save draft", e);
+    });
+  };
+
+  handleSendEmail = (ev) => {
+    ev.preventDefault();
+
+    if (this.isBusy()) {
+      return;
+    }
+
+    this.setState({ isSending: true, isSentOrSaved: undefined });
+
+    EmailsService.SendEmail(this.state.accountContact.value[0], this.getSendOptions()).then(() => {
       trackEvent("SendEmail");
       if (this.props.isLicensed) {
         this.setState({ isSentOrSaved: true });
@@ -322,6 +389,13 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
   }
 
   buildEditorContent(accountID: string): string {
+    if (this.props.draft) {
+      // A saved draft is the whole document already. It comes back as it was
+      // written rather than cleaned for display, and may well quote somebody
+      // else's email, so its remote images are held back like any quote's.
+      return safeDocumentFromHtml(this.props.draft.html);
+    }
+
     if (this.props.completeContent) {
       return this.props.completeContent;
     }
@@ -336,6 +410,16 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
       this.props.quotedContent || "",
     );
   }
+
+  handleEditorReady = (api: SquireEditorApi) => {
+    this.editorApi = api;
+
+    // An opened draft has nothing to save until it's changed. Measured here
+    // rather than in the constructor as the editor normalizes the html it's given.
+    if (this.props.draft) {
+      this.setState((state) => ({ savedContent: getDraftContent(state) }));
+    }
+  };
 
   handleEditorCommand = (command: string, value?: any) => {
     if (this.editorApi) {
@@ -365,6 +449,30 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
         text={<span>Send (<i className="fa fa-keyboard-o" /> {metaKeyLabel}+enter)</span>}
       >
         <button className="btn-primary" onClick={this.handleSendEmail}>
+          <i className={icon} /> {label}
+        </button>
+      </Tooltip>
+    );
+  }
+
+  renderSaveButton() {
+    let icon = "fa fa-floppy-o";
+    let label = "Save draft";
+
+    if (this.state.isSaving) {
+      icon = "fa fa-spin fa-refresh";
+      label = "Saving";
+    } else if (this.state.draft && !this.hasUnsavedChanges()) {
+      icon = "fa fa-check";
+      label = "Saved";
+    }
+
+    return (
+      <Tooltip
+        position="top"
+        text={<span>Save to drafts (<i className="fa fa-keyboard-o" /> {metaKeyLabel}+s)</span>}
+      >
+        <button type="button" className="btn-save" onClick={this.handleSaveDraft}>
           <i className={icon} /> {label}
         </button>
       </Tooltip>
@@ -428,7 +536,7 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
           onClick={stopEventPropagation}
         >
           <span className="title">
-            <i className="fa fa-pencil" /> New Message
+            <i className="fa fa-pencil" /> {this.props.draft ? "Draft" : "New Message"}
           </span>
           <div className="header-errors-anchor"></div>
         </header>
@@ -511,7 +619,7 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
             <SquireEditor
               initialContent={this.state.html}
               autoFocus
-              onReady={(api) => { this.editorApi = api; }}
+              onReady={this.handleEditorReady}
               onFormatStateChange={(states) => this.setState({ formatStates: states })}
               onUpdate={data => {
                 this.setState({
@@ -566,14 +674,18 @@ export default class SendApp extends React.Component<ISendAppProps, ISendAppStat
               onCommand={this.handleEditorCommand}
             />
             <span className="spacer" />
-            <Tooltip position="top" text="Discard message and close">
+            {this.renderSaveButton()}
+            <Tooltip
+              position="top"
+              text={this.state.draft ? "Close, keeping the draft as last saved" : "Discard message and close"}
+            >
               <button
                 type="button"
                 className="btn-cancel"
                 // @ts-ignore
                 onClick={() => wails.Window.Close()}
               >
-                Cancel
+                {this.state.draft ? "Close" : "Cancel"}
               </button>
             </Tooltip>
           </div>

@@ -10,7 +10,7 @@ import requestStore from "../../stores/request.ts";
 import settingsStore from "../../stores/settings.ts";
 import systemStore from "../../stores/system.ts";
 import { IThreadMessage } from "../../stores/thread.ts";
-import { addressKey, hasReplyAllRecipients } from "../../util/send.ts";
+import { addressKey, hasReplyAllRecipients, isDraft } from "../../util/send.ts";
 import { formatAddress, formatDayTime, formatLongDate, formatTime, stripSubjectPrefixes } from "../../util/string.ts";
 import Icon from "../Icon.tsx";
 import PopoverMenu, { MenuItem, MenuSeparator } from "../PopoverMenu.tsx";
@@ -31,6 +31,7 @@ interface IThreadMessageProps {
   ownEmails: Set<string>;
   threadSubject: string;
   onReply: (message: IThreadMessage, mode: ReplyMode) => void;
+  onEditDraft: (message: IThreadMessage) => void;
   elementRef: (element: HTMLDivElement | null) => void;
 }
 
@@ -59,7 +60,7 @@ export default class ThreadMessage extends React.Component<IThreadMessageProps, 
   };
 
   isDraft() {
-    return _.includes(_.keys(this.props.message.folderUids), "drafts");
+    return isDraft(this.props.message);
   }
 
   isTrashed() {
@@ -172,7 +173,7 @@ export default class ThreadMessage extends React.Component<IThreadMessageProps, 
   }
 
   renderMenu() {
-    const { message, onReply } = this.props;
+    const { message, onReply, onEditDraft } = this.props;
     const isDraft = this.isDraft();
     const canReplyAll = hasReplyAllRecipients(message, settingsStore.getAccountSettings(message.accountID));
     const showTrackersItem = this.state.trackerCount > 0 && !this.state.showTrackers;
@@ -185,6 +186,10 @@ export default class ThreadMessage extends React.Component<IThreadMessageProps, 
       >
         {(close) => <>
           {this.renderDetails()}
+          {isDraft && <>
+            <MenuSeparator />
+            <MenuItem icon="pencil" label="Edit draft" close={close} onClick={() => onEditDraft(message)} />
+          </>}
           {!isDraft && <>
             <MenuSeparator />
             <MenuItem icon="reply" label="Reply" close={close} onClick={() => onReply(message, "reply")} />
@@ -239,6 +244,7 @@ export default class ThreadMessage extends React.Component<IThreadMessageProps, 
     return (
       <div className="bubble-head" onClick={this.toggleOpen}>
         {this.renderSenderName()}
+        {this.isDraft() && <span className="draft-label">Draft</span>}
         {starred && <Icon name="star" size={13} className="starred" />}
         <span className="recipients">{this.renderRecipients()}</span>
         {this.renderUnsubscribe()}

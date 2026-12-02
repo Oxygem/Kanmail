@@ -22,6 +22,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
+	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-sasl"
 	"github.com/rs/zerolog"
 
@@ -214,6 +215,7 @@ type FakeAppendCommand struct {
 	*FakeCommand
 	store  *fakeIMAPStore
 	folder string
+	flags  []imap.Flag
 	buf    bytes.Buffer
 	data   *imap.AppendData
 }
@@ -232,6 +234,9 @@ func (c *FakeAppendCommand) Wait() (*imap.AppendData, error) {
 	}
 
 	msg := parseAppendedMessage(c.buf.Bytes())
+	if len(c.flags) > 0 {
+		msg.flags = slices.Clone(c.flags)
+	}
 
 	folder.mu.Lock()
 	msg.uid = folder.uidNext
@@ -241,7 +246,10 @@ func (c *FakeAppendCommand) Wait() (*imap.AppendData, error) {
 	folder.mu.Unlock()
 	folder.notify()
 
-	c.data = &imap.AppendData{UID: msg.uid, UIDValidity: folder.uidValidity}
+	c.data = &imap.AppendData{}
+	if !c.store.uidPlusUnsupported.Load() {
+		c.data = &imap.AppendData{UID: msg.uid, UIDValidity: folder.uidValidity}
+	}
 	return c.data, nil
 }
 
@@ -293,7 +301,53 @@ func parseAppendedMessage(raw []byte) *fakeMessage {
 	if body, err := io.ReadAll(parsed.Body); err == nil {
 		msg.content = string(body)
 	}
+	if content, attachments, ok := appendedMessageParts(raw); ok {
+		msg.content = content
+		msg.attachments = attachments
+	}
 	return msg
+}
+
+// appendedMessageParts picks out of a MIME message what the fake serves back
+// for it: the HTML body, or failing that the plain text one, and the
+// attachments it names. Their content isn't kept, as with seeded attachments.
+func appendedMessageParts(raw []byte) (content string, attachments []fakeAttachment, ok bool) {
+	reader, err := gomail.CreateReader(bytes.NewReader(raw))
+	if err != nil {
+		return "", nil, false
+	}
+
+	// Never nil, so fakeMessageAttachments doesn't make one up for the message
+	attachments = []fakeAttachment{}
+	var text, html string
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			break
+		}
+		switch header := part.Header.(type) {
+		case *gomail.InlineHeader:
+			body, err := io.ReadAll(part.Body)
+			if err != nil {
+				continue
+			}
+			switch contentType, _, _ := header.ContentType(); contentType {
+			case "text/html":
+				html = string(body)
+			case "text/plain":
+				text = string(body)
+			}
+		case *gomail.AttachmentHeader:
+			filename, _ := header.Filename()
+			contentType, _, _ := header.ContentType()
+			attachments = append(attachments, fakeAttachment{Filename: filename, Type: contentType})
+		}
+	}
+
+	if html != "" {
+		return html, attachments, true
+	}
+	return text, attachments, true
 }
 
 func parseAddressList(header mail.Header, key string) []imap.Address {
@@ -338,6 +392,9 @@ func NewFakeIMAPClientWithHandler(accountKey string, handler *imapclient.Unilate
 	}
 	if client.store.namespaceUnsupported.Load() {
 		delete(client.caps, imap.CapNamespace)
+	}
+	if client.store.uidPlusUnsupported.Load() {
+		delete(client.caps, imap.CapUIDPlus)
 	}
 
 	return client
@@ -806,10 +863,11 @@ func fakeMessageHTML(content string) []byte {
 	return []byte(b.String())
 }
 
-// fakeMessageAttachments is a message's own attachments, or for 1/10 emails
-// without any a generic image so attachments show up across the fake mailbox
+// fakeMessageAttachments is a message's own attachments, or for 1/10 seeded
+// emails without any a generic image so attachments show up across the fake
+// mailbox
 func fakeMessageAttachments(msg *fakeMessage) []fakeAttachment {
-	if len(msg.attachments) > 0 {
+	if msg.attachments != nil {
 		return msg.attachments
 	}
 	if msg.uid%10 == 0 {
@@ -1173,11 +1231,15 @@ func (c *FakeIMAPClient) Copy(numSet imap.NumSet, dest string) CopyCommand {
 }
 
 func (c *FakeIMAPClient) Append(name string, size int64, options *imap.AppendOptions) AppendCommand {
-	return &FakeAppendCommand{
+	cmd := &FakeAppendCommand{
 		FakeCommand: &FakeCommand{err: c.outsideNamespaceErr(name)},
 		store:       c.store,
 		folder:      name,
 	}
+	if options != nil {
+		cmd.flags = options.Flags
+	}
+	return cmd
 }
 
 // AddCap advertises an extra capability, for tests exercising cap-dependent paths

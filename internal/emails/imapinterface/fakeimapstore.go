@@ -100,6 +100,8 @@ type fakeIMAPStore struct {
 	namespaces atomic.Pointer[imap.NamespaceData]
 	// Withhold the NAMESPACE capability, as some older servers do
 	namespaceUnsupported atomic.Bool
+	// Withhold the UIDPLUS capability, and with it the UID an APPEND assigned
+	uidPlusUnsupported atomic.Bool
 }
 
 // delim is the personal hierarchy delimiter, 0 on a flat server.
@@ -227,6 +229,12 @@ func SetFakeNamespaces(accountKey string, data imap.NamespaceData) {
 // the NAMESPACE capability at all.
 func SetFakeNamespaceSupported(accountKey string, supported bool) {
 	getOrCreateFakeStore(accountKey).namespaceUnsupported.Store(!supported)
+}
+
+// SetFakeUIDPlusSupported toggles whether an account's fake server advertises
+// UIDPLUS, without which it doesn't say which UID an appended message got.
+func SetFakeUIDPlusSupported(accountKey string, supported bool) {
+	getOrCreateFakeStore(accountKey).uidPlusUnsupported.Store(!supported)
 }
 
 var standardFakeFolders = []string{"inbox", "sent", "drafts", "archive", "trash"}

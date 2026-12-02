@@ -40,6 +40,8 @@ type EmailsService struct {
 	log      zerolog.Logger
 	app      *AppService
 	accounts *AccountsService
+
+	emitFolderSync func(types.AccountID, types.FolderName)
 }
 
 func NewEmailsService(log zerolog.Logger, accounts *AccountsService, app *AppService) *EmailsService {
@@ -47,6 +49,8 @@ func NewEmailsService(log zerolog.Logger, accounts *AccountsService, app *AppSer
 		log:      log.With().Str("component", "emails").Logger(),
 		accounts: accounts,
 		app:      app,
+
+		emitFolderSync: app.EmitFolderSync,
 	}
 }
 
@@ -116,9 +120,111 @@ func (e *EmailsService) SendEmail(
 		cleanupForwardAttachment(attachment.Path)
 	}
 
-	e.app.EmitFolderSync(accountID, "sent")
+	e.emitFolderSync(accountID, "sent")
+	if draft := options.Draft; e.removeDraft(ctx, draft) {
+		e.emitFolderSync(draft.AccountID, draft.FolderAliasName)
+	}
 
 	return email, nil
+}
+
+// SaveDraft stores the message in the account's drafts folder, replacing the
+// draft it was composed from. The returned draft is the one to pass as the
+// next save or send's Draft, so that it gets replaced or removed in turn.
+func (e *EmailsService) SaveDraft(
+	ctx context.Context,
+	accountID types.AccountID,
+	options emails.SendOptions,
+) (*types.Email, error) {
+	ctx = e.log.With().Str("method", "SaveDraft").Logger().WithContext(ctx)
+	defer util.LogAndPanic(ctx)
+
+	account := e.accounts.GetOrCreateAccount(ctx, accountID)
+	if account == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoAccount, accountID)
+	}
+
+	draft, err := account.SaveDraft(ctx, options)
+	if err != nil {
+		return nil, types.WrapAccountError(accountID, err)
+	}
+	draft.FolderAliasName = "drafts"
+
+	// The from address can be switched to another account's after a draft was
+	// saved, leaving the one being replaced in a different account to this one
+	if replaced := options.Draft; e.removeDraft(ctx, replaced) && replaced.AccountID != accountID {
+		e.emitFolderSync(replaced.AccountID, replaced.FolderAliasName)
+	}
+	e.emitFolderSync(accountID, "drafts")
+
+	return draft, nil
+}
+
+// removeDraft deletes the saved draft a message was composed from, now it has
+// been sent or saved again, reporting whether there was one to delete. Failing
+// leaves a stale draft behind, which is logged rather than returned: the send
+// or save itself worked, and having the user retry that would send or save the
+// message twice.
+func (e *EmailsService) removeDraft(ctx context.Context, draft *types.Email) bool {
+	if draft == nil || draft.UID == 0 {
+		return false
+	}
+
+	log := zerolog.Ctx(ctx).With().
+		Str("draft_account", string(draft.AccountID)).
+		Str("draft_folder", string(draft.FolderAliasName)).
+		Uint32("draft_uid", uint32(draft.UID)).
+		Logger()
+
+	account := e.accounts.GetOrCreateAccount(ctx, draft.AccountID)
+	if account == nil {
+		log.Error().Msg("No account to remove draft from")
+		return false
+	}
+
+	if err := account.GetFolder(draft.FolderAliasName).DeleteEmails(ctx, []imap.UID{draft.UID}); err != nil {
+		log.Err(err).Msg("Failed to remove draft")
+		return false
+	}
+	log.Debug().Msg("Removed draft")
+	return true
+}
+
+// GetDraft loads a saved draft back for editing: the email, its body as it was
+// written and its attachments staged on disk, ready to be sent or saved again.
+func (e *EmailsService) GetDraft(
+	ctx context.Context,
+	accountID types.AccountID,
+	folderName types.FolderName,
+	uid imap.UID,
+) (*emails.Draft, error) {
+	ctx = e.log.With().
+		Str("accountID", string(accountID)).
+		Str("folder", string(folderName)).
+		Str("method", "GetDraft").
+		Uint32("uid", uint32(uid)).
+		Logger().
+		WithContext(ctx)
+	defer util.LogAndPanic(ctx)
+
+	account := e.accounts.GetOrCreateAccount(ctx, accountID)
+	if account == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoAccount, accountID)
+	}
+
+	folder := account.GetFolder(folderName)
+	email, html, err := folder.FetchEmailAndSource(ctx, uid)
+	if err != nil {
+		return nil, types.WrapFolderError(accountID, folderName, err)
+	}
+	email.FolderAliasName = folderName
+
+	attachments, err := stageAttachments(ctx, folder, uid, email.Parts)
+	if err != nil {
+		return nil, types.WrapFolderError(accountID, folderName, err)
+	}
+
+	return &emails.Draft{Email: email, HTML: html, Attachments: attachments}, nil
 }
 
 func (e *EmailsService) GetAccountFolderNames(
@@ -451,8 +557,7 @@ func (e *EmailsService) DownloadAccountFolderEmailPartData(
 }
 
 // Download attachment parts of an email to temp files so they can be included
-// as send attachments when forwarding. Each part gets its own directory as the
-// on-disk filename becomes the attachment filename when sending.
+// as send attachments when forwarding.
 func (e *EmailsService) CreateForwardAttachments(
 	ctx context.Context,
 	accountID types.AccountID,
@@ -474,16 +579,28 @@ func (e *EmailsService) CreateForwardAttachments(
 		return nil, fmt.Errorf("%w: %s", ErrNoAccount, accountID)
 	}
 
-	folder := account.GetFolder(folderName)
+	attachments, err := stageAttachments(ctx, account.GetFolder(folderName), uid, parts)
+	return attachments, types.WrapFolderError(accountID, folderName, err)
+}
 
+// stageAttachments downloads the attachment parts of an email to temp files so
+// they can be sent again, as a forward or from a draft. Each part gets its own
+// directory as the on-disk filename becomes the attachment filename when sending.
+func stageAttachments(
+	ctx context.Context,
+	folder *emails.Folder,
+	uid imap.UID,
+	parts []types.BodyPart,
+) ([]emails.SendAttachment, error) {
 	dir, err := os.MkdirTemp("", forwardAttachmentDirPattern)
 	if err != nil {
 		return nil, err
 	}
-	// On any failure below nothing references the dir - don't leak it
-	success := false
+	// Nothing references the dir on a failure below, or when none of the parts
+	// turn out to be attachments - don't leak it
+	staged := false
 	defer func() {
-		if !success {
+		if !staged {
 			os.RemoveAll(dir)
 		}
 	}()
@@ -495,9 +612,9 @@ func (e *EmailsService) CreateForwardAttachments(
 		}
 		partData, err := folder.FetchEmailPartData(ctx, emails.FetchPartsMap{uid: part})
 		if err != nil {
-			return nil, types.WrapFolderError(accountID, folderName, err)
+			return nil, err
 		} else if len(partData) == 0 {
-			return nil, types.WrapFolderError(accountID, folderName, errors.New("part not found"))
+			return nil, errors.New("part not found")
 		}
 
 		// Sanitized so eg ".." can't escape the temp dir
@@ -523,7 +640,7 @@ func (e *EmailsService) CreateForwardAttachments(
 		})
 	}
 
-	success = true
+	staged = len(attachments) > 0
 	return attachments, nil
 }
 

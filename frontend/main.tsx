@@ -97,6 +97,16 @@ const bootSendApp = async (
         return;
     }
 
+    if (payload.mode === "draft") {
+        const draft = await EmailsService.GetDraft(
+            payload.accountID!,
+            payload.folderName!,
+            payload.uid!,
+        );
+        bootApp(SendApp, appContainer, { draft });
+        return;
+    }
+
     const completeContent = payload.body;
 
     const carriedProps = {

@@ -9,7 +9,7 @@ import {
   AppService,
   EmailsService,
 } from "../../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
-import { AccountSettings, Address } from "../../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
+import { AccountSettings, Address, type Email } from "../../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
 import keyboard, { metaKeyLabel } from "../../keyboard.ts";
 import mainEmailStore from "../../stores/emails/main.ts";
 import requestStore from "../../stores/request.ts";
@@ -17,15 +17,18 @@ import settingsStore from "../../stores/settings.ts";
 import threadStore, { IThreadMessage } from "../../stores/thread.ts";
 import { trackEvent } from "../../util/analytics.ts";
 import { stopEventPropagation } from "../../util/element.ts";
-import { restoreRemoteImages } from "../../util/html.ts";
+import { restoreRemoteImages, safeDocumentFromHtml } from "../../util/html.ts";
 import {
   AccountAddressOption,
   AddressOption,
   ReplyRecipients,
+  addressKey,
   buildQuotedContent,
   buildReplyRecipients,
   getAccountContactOptions,
   hasReplyAllRecipients,
+  isDraft,
+  openDraft,
   prependIfNotPresent,
   toAddressOptions,
 } from "../../util/send.ts";
@@ -52,6 +55,9 @@ const MODES: { mode: Mode, label: string, icon: IconName }[] = [
 
 interface IQuickReplyProps {
   latestMessage: IThreadMessage;
+  // Whether there's more to the thread than drafts
+  inConversation: boolean;
+  fetching: boolean;
 }
 
 interface IQuickReplyState {
@@ -67,11 +73,27 @@ interface IQuickReplyState {
   fromIndex: number;
   attachments: SendAttachment[];
   forwardedAttachmentPaths: string[];
+  // The message the composer was opened on, whatever arrives in the thread
+  // while it's open - not least its own draft being saved
+  source: IThreadMessage | null;
+  // Opened on a saved draft to carry on with it, rather than as a new reply
+  resuming: boolean;
+  // The copy in the drafts folder, replaced by the next save and removed on send
+  draft: Email | null;
+  // What was last saved, to tell whether there are changes since
+  savedContent: string | null;
+  isLoadingDraft: boolean;
   isLoadingAttachments: boolean;
   isSending: boolean;
+  isSaving: boolean;
   isSentOrSaved?: boolean;
   showFormatting: boolean;
   formatStates: SquireFormatStates;
+}
+
+// Everything a save stores, as one comparable value
+function getDraftContent(state: IQuickReplyState): string {
+  return JSON.stringify(_.pick(state, ["mode", "fromIndex", "to", "cc", "bcc", "html", "attachments"]));
 }
 
 export default class QuickReply extends React.Component<IQuickReplyProps, IQuickReplyState> {
@@ -93,8 +115,14 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
       fromIndex: 0,
       attachments: [],
       forwardedAttachmentPaths: [],
+      source: null,
+      resuming: false,
+      draft: null,
+      savedContent: null,
+      isLoadingDraft: false,
       isLoadingAttachments: false,
       isSending: false,
+      isSaving: false,
       showFormatting: false,
       formatStates: defaultFormatStates,
     };
@@ -134,10 +162,14 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
     }
   }
 
+  getSource(): IThreadMessage {
+    return this.state.source || this.props.latestMessage;
+  }
+
   getAccount(): AccountSettings | undefined {
     return _.find(
       settingsStore.props.accounts,
-      a => a.id === this.props.latestMessage.accountID,
+      a => a.id === this.getSource().accountID,
     );
   }
 
@@ -153,36 +185,45 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
 
   // The reply/forward body the editor is mounted with: an empty line to type
   // on, the account signature, then the quoted original
-  getInitialEditorContent(): string {
-    const { latestMessage } = this.props;
+  getInitialEditorContent(message: IThreadMessage): string {
     return buildComposeContent(
       "<div><br></div>",
       this.getAccount()?.settings.signature || "",
-      buildQuotedContent(latestMessage, latestMessage.body),
+      buildQuotedContent(message, message.body),
     );
   }
 
-  getReplyRecipients(mode: Mode): ReplyRecipients {
+  getReplyRecipients(mode: Mode, message = this.getSource()): ReplyRecipients {
     return buildReplyRecipients(
-      this.props.latestMessage,
+      message,
       mode === "reply-all",
       this.getAccount(),
     );
   }
 
-  canReplyAll(): boolean {
-    return hasReplyAllRecipients(this.props.latestMessage, this.getAccount());
+  canReplyAll(message = this.getSource()): boolean {
+    return hasReplyAllRecipients(message, this.getAccount());
   }
 
   getDefaultMode(): Mode {
     return this.canReplyAll() ? "reply-all" : "reply";
   }
 
-  getRecipientState(mode: Mode): Pick<IQuickReplyState, "to" | "cc" | "showCc" | "recipientsEdited"> {
+  getSubject(): string {
+    if (this.state.resuming) {
+      return this.state.draft!.subject;
+    }
+    return prependIfNotPresent(this.getSource().subject, this.state.mode === "forward" ? "Fwd" : "Re");
+  }
+
+  getRecipientState(
+    mode: Mode,
+    message = this.getSource(),
+  ): Pick<IQuickReplyState, "to" | "cc" | "showCc" | "recipientsEdited"> {
     if (mode === "forward") {
       return { to: [], cc: [], showCc: false, recipientsEdited: false };
     }
-    const { to, cc } = this.getReplyRecipients(mode);
+    const { to, cc } = this.getReplyRecipients(mode, message);
     return {
       to: toAddressOptions(to),
       cc: toAddressOptions(cc),
@@ -192,18 +233,18 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
   }
 
   loadForwardedAttachments() {
-    const { latestMessage } = this.props;
-    if (!latestMessage.parts || latestMessage.parts.length === 0) {
+    const source = this.getSource();
+    if (!source.parts || source.parts.length === 0) {
       return;
     }
 
     this.setState({ isLoadingAttachments: true });
 
     EmailsService.CreateForwardAttachments(
-      latestMessage.accountID,
-      latestMessage.folderName,
-      latestMessage.uid,
-      latestMessage.parts,
+      source.accountID,
+      source.folderName,
+      source.uid,
+      source.parts,
     ).then(attachments => {
       if (this.state.expanded && this.state.mode === "forward") {
         // Concat, not replace: the user may have attached their own files
@@ -220,21 +261,39 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
     });
   }
 
-  handleExpand = (mode: Mode = this.getDefaultMode()) => {
-    if (mode === "reply-all" && !this.canReplyAll()) {
+  handleExpand = (mode?: Mode) => {
+    const { latestMessage } = this.props;
+    if (this.props.fetching || this.state.isLoadingDraft) {
+      return;
+    }
+
+    // There's nobody to reply to on our own unsent draft: carry on writing it
+    if (isDraft(latestMessage)) {
+      this.resumeDraft(latestMessage);
+      return;
+    }
+
+    const canReplyAll = this.canReplyAll(latestMessage);
+    if (!mode) {
+      mode = canReplyAll ? "reply-all" : "reply";
+    } else if (mode === "reply-all" && !canReplyAll) {
       mode = "reply";
     }
 
     this.setState({
       expanded: true,
       mode,
-      html: this.getInitialEditorContent(),
-      ...this.getRecipientState(mode),
+      html: this.getInitialEditorContent(latestMessage),
+      ...this.getRecipientState(mode, latestMessage),
       bcc: [],
       showBcc: false,
       fromIndex: 0,
       attachments: [],
       forwardedAttachmentPaths: [],
+      source: latestMessage,
+      resuming: false,
+      draft: null,
+      savedContent: null,
       isLoadingAttachments: false,
     }, () => {
       if (mode === "forward") {
@@ -242,6 +301,52 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
       }
     });
   };
+
+  resumeDraft(message: IThreadMessage) {
+    // A draft that isn't part of a conversation is a message in its own right,
+    // with a subject line there's no room for here: that's for the full editor
+    if (!this.props.inConversation) {
+      openDraft(message).catch((e) => {
+        requestStore.addError("Failed to open draft", e);
+      });
+      return;
+    }
+
+    this.setState({ isLoadingDraft: true });
+
+    EmailsService.GetDraft(message.accountID, "drafts", message.folderUids.drafts).then((draft) => {
+      const email = draft!.email!;
+      const from = addressKey(email.from?.[0]);
+      const fromIndex = _.findIndex(this.getFromOptions(), (option) => addressKey(option.value[1]) === from);
+      const cc = toAddressOptions(email.cc || []);
+      const bcc = toAddressOptions(email.bcc || []);
+
+      this.setState({
+        expanded: true,
+        mode: "reply",
+        // It comes back as it was written rather than cleaned for display, and
+        // quotes somebody else's email, so its remote images are held back
+        html: safeDocumentFromHtml(draft!.html),
+        to: toAddressOptions(email.to || []),
+        cc,
+        bcc,
+        showCc: cc.length > 0,
+        showBcc: bcc.length > 0,
+        fromIndex: Math.max(fromIndex, 0),
+        attachments: draft!.attachments || [],
+        forwardedAttachmentPaths: [],
+        source: message,
+        resuming: true,
+        draft: email,
+        savedContent: null,
+        isLoadingDraft: false,
+        isLoadingAttachments: false,
+      });
+    }).catch((e) => {
+      this.setState({ isLoadingDraft: false });
+      requestStore.addError("Failed to open draft", e);
+    });
+  }
 
   handleForward = () => {
     this.handleExpand("forward");
@@ -259,6 +364,10 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
       showBcc: false,
       attachments: [],
       forwardedAttachmentPaths: [],
+      source: null,
+      resuming: false,
+      draft: null,
+      savedContent: null,
       isLoadingAttachments: false,
       isSentOrSaved: undefined,
       showFormatting: false,
@@ -306,6 +415,20 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
       ev.preventDefault();
       ev.stopPropagation();
       this.handleSend();
+    } else if (ev.key === "s" && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.handleSaveDraft();
+    }
+  };
+
+  handleEditorReady = (api: SquireEditorApi) => {
+    this.editorApi = api;
+
+    // A draft being carried on with has nothing to save until it's changed.
+    // Measured here as the editor normalizes the html it's given.
+    if (this.state.resuming) {
+      this.setState((state) => ({ savedContent: getDraftContent(state) }));
     }
   };
 
@@ -321,20 +444,38 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
     });
   };
 
+  // What's in the drafts folder opens in the full editor as that draft, once
+  // anything changed since is saved too, so the two can't drift apart
+  async popOutDraft() {
+    const draft = this.hasUnsavedChanges() ? await this.saveDraft() : this.state.draft;
+    if (!draft) {
+      return;
+    }
+
+    try {
+      await openDraft({ accountID: draft.accountID, folderUids: { drafts: draft.uid } });
+      this.handleCancel();
+    } catch (e) {
+      requestStore.addError("Failed to open send window", e);
+    }
+  }
+
   handlePopOut = () => {
-    const { latestMessage } = this.props;
+    if (this.state.draft?.uid) {
+      this.popOutDraft();
+      return;
+    }
+
+    const source = this.getSource();
     const emails = (options: AddressOption[]) => _.map(options, option => option.value.email);
     const carryRecipients = this.state.mode === "forward" || this.state.recipientsEdited;
 
     AppService.OpenSendWindow({
       mode: this.state.mode,
-      accountID: latestMessage.accountID,
-      folderName: latestMessage.folderName,
-      uid: latestMessage.uid,
-      subject: prependIfNotPresent(
-        latestMessage.subject,
-        this.state.mode === "forward" ? "Fwd" : "Re",
-      ),
+      accountID: source.accountID,
+      folderName: source.folderName,
+      uid: source.uid,
+      subject: this.getSubject(),
       body: this.state.html,
       to: carryRecipients ? emails(this.state.to) : [],
       cc: carryRecipients ? emails(this.state.cc) : [],
@@ -353,30 +494,24 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
     });
   };
 
-  canSend(): boolean {
-    return !this.state.isSending && !this.state.isLoadingAttachments && this.state.to.length > 0;
+  isBusy(): boolean {
+    return this.state.isSending || this.state.isSaving || this.state.isLoadingAttachments;
   }
 
-  handleSend = () => {
-    if (!this.canSend()) {
-      return;
-    }
+  canSend(): boolean {
+    return !this.isBusy() && this.state.to.length > 0;
+  }
 
-    const { latestMessage } = this.props;
-    const from = this.getFromAddress();
-    if (!from) {
-      requestStore.addError(
-        "Quick reply",
-        new Error(`No account found for ${latestMessage.accountID}`),
-      );
-      return;
-    }
+  hasUnsavedChanges(): boolean {
+    return this.state.savedContent !== getDraftContent(this.state);
+  }
 
-    const isForward = this.state.mode === "forward";
+  getSendOptions(from: Address): SendOptions {
+    const source = this.getSource();
     const addresses = (options: AddressOption[]) => _.map(options, option => option.value);
 
-    const sendOptions: SendOptions = {
-      subject: prependIfNotPresent(latestMessage.subject, isForward ? "Fwd" : "Re"),
+    return {
+      subject: this.getSubject(),
       html: restoreRemoteImages(this.state.html),
       text: "",
       from,
@@ -384,17 +519,80 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
       cc: addresses(this.state.cc),
       bcc: addresses(this.state.bcc),
       attachments: this.state.attachments,
-      replyingTo: latestMessage,
+      // A draft being carried on with already says what it replies to. For a
+      // new reply, the store prefixes references with the account to thread
+      // by, where the headers we send want them as the server gave them.
+      replyingTo: this.state.resuming
+        ? undefined
+        : { ...source, references: source.originalReferences },
+      draft: this.state.draft,
     };
+  }
+
+  getFromAddressOrError(): Address | null {
+    const from = this.getFromAddress();
+    if (!from) {
+      requestStore.addError(
+        "Quick reply",
+        new Error(`No account found for ${this.getSource().accountID}`),
+      );
+    }
+    return from;
+  }
+
+  async saveDraft(): Promise<Email | null> {
+    const from = this.getFromAddressOrError();
+    if (!from) {
+      return null;
+    }
+
+    this.setState({ isSaving: true });
+
+    const savedContent = getDraftContent(this.state);
+
+    try {
+      const draft = await EmailsService.SaveDraft(this.getSource().accountID, this.getSendOptions(from));
+      trackEvent("SaveDraft");
+      this.setState({ isSaving: false, draft, savedContent });
+      return draft;
+    } catch (e) {
+      this.setState({ isSaving: false });
+      requestStore.addError("Failed to save draft", e);
+      return null;
+    }
+  }
+
+  handleSaveDraft = () => {
+    if (!this.isBusy()) {
+      this.saveDraft();
+    }
+  };
+
+  handleSend = () => {
+    if (!this.canSend()) {
+      return;
+    }
+
+    const from = this.getFromAddressOrError();
+    if (!from) {
+      return;
+    }
 
     this.setState({ isSending: true, isSentOrSaved: undefined });
 
     const sentBodyHtml = this.state.html;
+    const { draft } = this.state;
 
-    EmailsService.SendEmail(latestMessage.accountID, sendOptions).then(sentEmail => {
+    EmailsService.SendEmail(this.getSource().accountID, this.getSendOptions(from)).then(sentEmail => {
       trackEvent("QuickReply");
       this.handleCancel();
       this.setState({ isSending: false, isSentOrSaved: true });
+
+      // The draft went with the send: take it out now rather than have it sit
+      // next to the sent message until the drafts folder syncs
+      if (draft?.uid) {
+        mainEmailStore.deleteEmailsFromAccountFolder(draft.accountID, "drafts", [draft.uid]);
+      }
 
       if (sentEmail) {
         const newThread = mainEmailStore.injectSentEmail(sentEmail);
@@ -424,7 +622,26 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
     return names.length > 0 ? `${label} to ${joinNames(names)}…` : `${label}…`;
   }
 
+  renderDraftDock() {
+    return (
+      <div className="reply-dock" onClick={stopEventPropagation}>
+        <Tooltip position="top" text={<span>Edit draft (<i className="fa fa-keyboard-o" /> r)</span>}>
+          <button type="button" className="reply-field" onClick={() => this.handleExpand()}>
+            {this.state.isLoadingDraft
+              ? <Icon name="loader" className="spin" />
+              : <Icon name="pencil" />}
+            <span>Continue writing this draft…</span>
+          </button>
+        </Tooltip>
+      </div>
+    );
+  }
+
   renderCollapsed() {
+    if (isDraft(this.props.latestMessage)) {
+      return this.renderDraftDock();
+    }
+
     const mode = this.getDefaultMode();
     const shortcut = mode === "reply-all" ? "a" : "r";
 
@@ -502,7 +719,9 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
     return (
       <>
         <div className="composer-row composer-top">
-          {this.renderModeMenu()}
+          {this.state.resuming
+            ? <span className="mode-label"><Icon name="pencil" size={16} />Draft</span>
+            : this.renderModeMenu()}
           <span className="label">to</span>
           <div className="recip">
             <ContactSelect
@@ -564,7 +783,7 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
       return null;
     }
 
-    const color = settingsStore.getAccountAccentColor(this.props.latestMessage.accountID) || "var(--faint)";
+    const color = settingsStore.getAccountAccentColor(this.getSource().accountID) || "var(--faint)";
     const label = <><i className="dot" style={{ background: color }} />{from.email}</>;
 
     if (options.length < 2) {
@@ -583,6 +802,53 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
           />
         ))}
       </PopoverMenu>
+    );
+  }
+
+  renderSaveButton() {
+    let icon: IconName = "save";
+    let text = <span>Save draft (<i className="fa fa-keyboard-o" /> {metaKeyLabel}+s)</span>;
+
+    if (this.state.isSaving) {
+      icon = "loader";
+    } else if (this.state.draft && !this.hasUnsavedChanges()) {
+      icon = "check";
+      text = <span>Saved to drafts</span>;
+    }
+
+    return (
+      <Tooltip position="top" text={text}>
+        <button
+          type="button"
+          className="tool-btn"
+          onClick={this.handleSaveDraft}
+          disabled={this.state.isSending || this.state.isSaving}
+        >
+          <Icon name={icon} className={this.state.isSaving ? "spin" : undefined} />
+        </button>
+      </Tooltip>
+    );
+  }
+
+  renderDiscardButton() {
+    const hasDraft = Boolean(this.state.draft);
+
+    return (
+      <Tooltip
+        position="top"
+        text={hasDraft
+          ? <span>Close, keeping the draft as last saved (<i className="fa fa-keyboard-o" /> esc)</span>
+          : <span>Discard (<i className="fa fa-keyboard-o" /> esc)</span>}
+      >
+        <button
+          type="button"
+          className={hasDraft ? "tool-btn" : "tool-btn discard"}
+          onClick={this.handleCancel}
+          disabled={this.state.isSending}
+        >
+          <Icon name={hasDraft ? "x" : "trash"} />
+        </button>
+      </Tooltip>
     );
   }
 
@@ -610,7 +876,7 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
           key={this.state.mode === "forward" ? "forward" : "reply"}
           initialContent={this.state.html}
           autoFocus
-          onReady={(api) => { this.editorApi = api; }}
+          onReady={this.handleEditorReady}
           onFormatStateChange={(states) => this.setState({ formatStates: states })}
           onUpdate={(data) => this.setState({ html: data })}
         />
@@ -651,16 +917,8 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
           </PopoverMenu>
           <span className="spacer" />
           {this.renderFrom()}
-          <Tooltip position="top" text={<span>Discard (<i className="fa fa-keyboard-o" /> esc)</span>}>
-            <button
-              type="button"
-              className="tool-btn discard"
-              onClick={this.handleCancel}
-              disabled={this.state.isSending}
-            >
-              <Icon name="trash" />
-            </button>
-          </Tooltip>
+          {this.renderSaveButton()}
+          {this.renderDiscardButton()}
           <Tooltip
             position="top"
             text={<span>Send (<i className="fa fa-keyboard-o" /> {metaKeyLabel}+enter)</span>}
@@ -680,6 +938,11 @@ export default class QuickReply extends React.Component<IQuickReplyProps, IQuick
   }
 
   render() {
-    return this.state.expanded ? this.renderExpanded() : this.renderCollapsed();
+    if (this.state.expanded) {
+      return this.renderExpanded();
+    }
+    // Hidden while the thread loads, but still mounted: a composer left open
+    // has to outlive the thread reloading under it
+    return this.props.fetching ? null : this.renderCollapsed();
   }
 }

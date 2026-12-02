@@ -1,5 +1,6 @@
 import _ from "lodash";
 
+import { AppService } from "../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
 import { Address, AccountSettings } from "../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
 import { safeDocumentFromHtml } from "./html.ts";
 import { formatAddress, formatLongDate } from "./string.ts";
@@ -174,4 +175,22 @@ export function prependIfNotPresent(prependTo: string, prependString: string): s
     return prependTo;
   }
   return `${prependString}: ${prependTo}`;
+}
+
+export interface DraftMessage {
+  accountID: string;
+  folderUids: { [_: string]: number };
+}
+
+export function isDraft(message: DraftMessage): boolean {
+  return _.isNumber(message.folderUids.drafts);
+}
+
+export function openDraft(message: DraftMessage) {
+  return AppService.OpenSendWindow({
+    mode: "draft",
+    accountID: message.accountID,
+    folderName: "drafts",
+    uid: message.folderUids.drafts,
+  });
 }

@@ -223,7 +223,7 @@ func (f *Folder) markMissing(ctx context.Context) {
 	}
 }
 
-func (f *Folder) AppendEmail(ctx context.Context, b bytes.Buffer) (imap.UID, error) {
+func (f *Folder) AppendEmail(ctx context.Context, b bytes.Buffer, flags ...imap.Flag) (imap.UID, error) {
 	var assignedUID imap.UID
 	// No replay on network errors: a timeout after the server committed the
 	// APPEND would write the message again.
@@ -236,7 +236,7 @@ func (f *Folder) AppendEmail(ctx context.Context, b bytes.Buffer) (imap.UID, err
 			}
 		}
 		return f.createDestinationAndRetry(ctx, conn, f, func() error {
-			uid, err := appendMessage(conn, string(f.Name), b.Bytes())
+			uid, err := appendMessage(conn, string(f.Name), b.Bytes(), flags)
 			assignedUID = uid
 			return err
 		})
@@ -244,8 +244,8 @@ func (f *Folder) AppendEmail(ctx context.Context, b bytes.Buffer) (imap.UID, err
 	return assignedUID, err
 }
 
-func appendMessage(conn imapinterface.IMAPClient, mailbox string, raw []byte) (imap.UID, error) {
-	appendCmd := conn.Append(mailbox, int64(len(raw)), nil)
+func appendMessage(conn imapinterface.IMAPClient, mailbox string, raw []byte, flags []imap.Flag) (imap.UID, error) {
+	appendCmd := conn.Append(mailbox, int64(len(raw)), &imap.AppendOptions{Flags: flags})
 	_, writeErr := appendCmd.Write(raw)
 	closeErr := appendCmd.Close()
 	if writeErr != nil {
@@ -341,6 +341,40 @@ func (f *Folder) FetchEmailAndContent(ctx context.Context, uid imap.UID) (*types
 		return nil, nil, fmt.Errorf("failed to get email parts: %w", err)
 	}
 	return emails[0], f.makeBodyPartResp(ctx, resp[uid]), nil
+}
+
+// FetchEmailAndSource returns an email with its body as HTML exactly as it was
+// written, for loading back into the editor. Nothing is cleaned for display as
+// FetchEmailAndContent does, which would also strip what the editor needs to
+// carry on (inline images, the signature marker), so the result must only ever
+// be handed to the editor, which sanitizes whatever it is given.
+func (f *Folder) FetchEmailAndSource(ctx context.Context, uid imap.UID) (*types.Email, string, error) {
+	emails, err := f.getOrFetchEmails(ctx, []imap.UID{uid}, f.imap.WithFolderPriorityConnection)
+	if err != nil {
+		return nil, "", err
+	} else if len(emails) != 1 {
+		return nil, "", fmt.Errorf("no email found with uid: %d", uid)
+	}
+	email := emails[0]
+
+	part := email.PartHTML
+	if part == nil {
+		part = email.PartText
+	}
+	if part == nil {
+		return email, "", nil
+	}
+
+	resp, err := f.getOrFetchEmailParts(ctx, FetchPartsMap{uid: *part}, f.imap.WithFolderPriorityConnection)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get email parts: %w", err)
+	}
+
+	source := string(f.decodePart(ctx, resp[uid]))
+	if part.Type == "text/plain" {
+		source = util.TextToHTML(source)
+	}
+	return email, source, nil
 }
 
 func (f *Folder) FetchEmailContentParts(ctx context.Context, parts FetchPartsMap) (FetchPartsResp, error) {

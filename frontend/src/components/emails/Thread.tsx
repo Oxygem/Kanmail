@@ -9,9 +9,10 @@ import QuickReply from "../../components/emails/QuickReply.tsx";
 import ThreadMessage, { ReplyMode } from "../../components/emails/ThreadMessage.tsx";
 import keyboard from "../../keyboard.ts";
 import { subscribe } from "../../stores/base.tsx";
+import requestStore from "../../stores/request.ts";
 import settingsStore from "../../stores/settings.ts";
 import threadStore, { IThreadMessage, IThreadStoreProps } from "../../stores/thread.ts";
-import { addressKey, getAccountEmails } from "../../util/send.ts";
+import { addressKey, getAccountEmails, isDraft, openDraft } from "../../util/send.ts";
 import { capitalizeFirstLetter, dayKey, formatAddress, formatDay, stripSubjectPrefixes } from "../../util/string.ts";
 
 const MAX_HEADER_NAMES = 3;
@@ -201,6 +202,16 @@ class Thread extends React.Component<Partial<IThreadProps>, IThreadState> {
     });
   };
 
+  handleEditDraft = (message: IThreadMessage) => {
+    if (message === _.last(this.props.messages) && keyboard.quickReply) {
+      keyboard.quickReply.handleExpand();
+      return;
+    }
+    openDraft(message).catch(e => {
+      requestStore.addError("Failed to open draft", e);
+    });
+  };
+
   renderParticipants() {
     const participants = this.getParticipants();
     if (participants.length === 0) {
@@ -384,6 +395,7 @@ class Thread extends React.Component<Partial<IThreadProps>, IThreadState> {
           ownEmails={this.getOwnEmails(message.accountID)}
           threadSubject={subject}
           onReply={this.handleReply}
+          onEditDraft={this.handleEditDraft}
           elementRef={(element) => {
             if (element) {
               this.messageElements.set(message.accountMessageId, element);
@@ -423,15 +435,20 @@ class Thread extends React.Component<Partial<IThreadProps>, IThreadState> {
 
   renderQuickReply() {
     const { messages, fetching } = this.props;
-    if (fetching || !messages || messages.length === 0) {
+    if (!messages || messages.length === 0) {
       return null;
     }
     const latestMessage = messages[messages.length - 1];
-    const isDraft = _.includes(_.keys(latestMessage.folderUids), "drafts");
-    if (isDraft || latestMessage.welcome) {
+    if (latestMessage.welcome) {
       return null;
     }
-    return <QuickReply latestMessage={latestMessage} />;
+    return (
+      <QuickReply
+        latestMessage={latestMessage}
+        inConversation={_.some(messages, message => !isDraft(message))}
+        fetching={Boolean(fetching)}
+      />
+    );
   }
 
   render() {

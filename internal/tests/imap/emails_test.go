@@ -3,6 +3,8 @@ package imaptest
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -346,5 +348,77 @@ func TestLargeFolderPagination(t *testing.T) {
 		slices.Sort(got)
 		assert.Equal(t, uids, got, "every UID exactly once")
 		assert.Equal(t, total, e.paginate(inbox, 100).Meta.Count)
+	})
+}
+
+// A draft saved by the account is a draft to every other client, comes back for
+// editing exactly as it was written, and goes when it is deleted
+func TestSaveAndReopenDraft(t *testing.T) {
+	forEachTarget(t, func(t *testing.T, tg *target) {
+		e := newEnv(t, tg)
+		attachment := bytes.Repeat([]byte("attachment data\n"), 100)
+		attachmentPath := filepath.Join(t.TempDir(), "data.txt")
+		require.NoError(t, os.WriteFile(attachmentPath, attachment, 0o644))
+		html := `<div>Unfinished</div><div class="kanmail-signature">Sig</div><img src="data:image/png;base64,AAAA">`
+
+		draft, err := e.account.SaveDraft(e.ctx, emails.SendOptions{
+			Subject: "Draft",
+			HTML:    html,
+			From:    types.Address{Name: "Me", Email: "me@example.org"},
+			Bcc:     types.Addresses{{Email: "bcc@example.org"}},
+			Attachments: []emails.SendAttachment{{
+				Path:        attachmentPath,
+				Filename:    "data.txt",
+				ContentType: "text/plain",
+			}},
+			ReplyingTo: &types.Email{
+				MessageID:  "parent@example.org",
+				References: []string{"root@example.org"},
+			},
+		})
+		require.NoError(t, err)
+		require.NotZero(t, draft.UID)
+
+		folder := e.folder("drafts")
+		mailbox := string(folder.Name)
+		assert.Equal(t, []imap.UID{draft.UID}, e.uids(mailbox))
+		assert.Subset(t, e.flags(mailbox, draft.UID), []imap.Flag{imap.FlagDraft, imap.FlagSeen})
+
+		email, source, err := folder.FetchEmailAndSource(e.ctx, draft.UID)
+		require.NoError(t, err)
+		assert.Equal(t, html, source)
+		assert.Equal(t, "Draft", email.Subject)
+		assert.Equal(t, draft.MessageID, email.MessageID)
+		assert.Equal(t, []string{"root@example.org", "parent@example.org"}, email.References)
+		assert.Empty(t, email.To)
+		require.Len(t, email.BCC, 1)
+		assert.Equal(t, "bcc@example.org", email.BCC[0].Email)
+
+		var attachmentPart *types.BodyPart
+		for i, part := range email.Parts {
+			if part.Description == "data.txt" {
+				attachmentPart = &email.Parts[i]
+			}
+		}
+		require.NotNil(t, attachmentPart, "attachment should be in the parts: %+v", email.Parts)
+		data, err := folder.FetchEmailPartData(e.ctx, emails.FetchPartsMap{draft.UID: *attachmentPart})
+		require.NoError(t, err)
+		assert.Equal(t, attachment, data[draft.UID].Bytes)
+
+		require.NoError(t, folder.DeleteEmails(e.ctx, []imap.UID{draft.UID}))
+		assert.Empty(t, e.uids(mailbox))
+	})
+}
+
+// A copy saved to the sent folder is mail the user wrote, so never unread
+func TestAppendEmailSetsFlags(t *testing.T) {
+	forEachTarget(t, func(t *testing.T, tg *target) {
+		e := newEnv(t, tg)
+		folder := e.folder("sent")
+
+		uid, err := folder.AppendEmail(e.ctx, *messageBuffer(message{subject: "Sent copy"}), imap.FlagSeen)
+		require.NoError(t, err)
+		require.NotZero(t, uid)
+		assert.Contains(t, e.flags(string(folder.Name), uid), imap.FlagSeen)
 	})
 }
