@@ -37,6 +37,7 @@ type BodyPart struct {
 	PartStr     string `json:"partStr"`
 	Type        string `json:"type"`
 	Encoding    string `json:"encoding"`
+	Charset     string `json:"charset"`
 	Size        uint32 `json:"size"`
 	ContentID   string `json:"contentID"`
 	Description string `json:"description"`
@@ -60,6 +61,7 @@ func NewBodyPartFromStructure(id []int, bs *imap.BodyStructureSinglePart) BodyPa
 		PartStr:     util.PartIDToString(id),
 		Type:        bs.MediaType(),
 		Encoding:    bs.Encoding,
+		Charset:     bs.Params["charset"],
 		Size:        bs.Size,
 		ContentID:   bs.ID,
 		Description: description,

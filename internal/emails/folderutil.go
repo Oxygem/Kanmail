@@ -16,10 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/rs/zerolog"
+	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/encoding/ianaindex"
 
 	"github.com/oxygem/kanmail/internal/emails/imapinterface"
 	"github.com/oxygem/kanmail/internal/types"
@@ -171,6 +174,79 @@ func decodeBase64(in []byte) ([]byte, error) {
 	return d[:n], err
 }
 
+// charsetReader decodes text in a named charset as a browser would, which
+// reads the Latin-1 labels as Windows-1252 as mail using them often is, before
+// the wider set of names mail goes by.
+func charsetReader(label string, input io.Reader) (io.Reader, error) {
+	enc, err := htmlindex.Get(label)
+	if err != nil {
+		enc, err = ianaindex.MIME.Encoding(label)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if enc == nil {
+		return nil, fmt.Errorf("unsupported charset: %s", label)
+	}
+	return enc.NewDecoder().Reader(input), nil
+}
+
+func decodeCharset(b []byte, label string) ([]byte, error) {
+	r, err := charsetReader(label, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
+}
+
+// withoutPartialRune drops a character cut off at the end, as a partial fetch
+// leaves, so that it doesn't make UTF-8 look like something else.
+func withoutPartialRune(b []byte) []byte {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+			break
+		}
+	}
+	return b
+}
+
+func isASCII(b []byte) bool {
+	for _, c := range b {
+		if c >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// toUTF8 converts text from the charset its part declares. Parts that don't
+// say, which servers report as us-ascii, are usually UTF-8 and Windows-1252
+// when they aren't, as are those in a charset we don't know.
+func toUTF8(b []byte, label string) []byte {
+	label = strings.ToLower(strings.TrimSpace(label))
+	switch label {
+	case "utf-8", "utf8":
+		return b
+	case "", "us-ascii", "ascii":
+	default:
+		if decoded, err := decodeCharset(b, label); err == nil {
+			return decoded
+		}
+	}
+
+	// A character cut off at the end is only taken for UTF-8 when there is more of it before
+	if whole := withoutPartialRune(b); utf8.Valid(whole) && (len(whole) == len(b) || !isASCII(whole)) {
+		return b
+	}
+	if decoded, err := decodeCharset(b, "windows-1252"); err == nil {
+		return decoded
+	}
+	return b
+}
+
 func (f *Folder) decodePart(ctx context.Context, in bodyPartResp) []byte {
 	var d []byte
 	var err error
@@ -236,6 +312,9 @@ func (f *Folder) makeBodyPartResp(ctx context.Context, in bodyPartResp) *BodyPar
 
 	out := &BodyPartResp{bodyPartResp: in}
 	decoded := f.decodePart(ctx, in)
+	if strings.HasPrefix(in.Type, "text/") {
+		decoded = toUTF8(decoded, in.Charset)
+	}
 
 	switch in.Type {
 	case "text/html":

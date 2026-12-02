@@ -123,6 +123,24 @@ func TestMakeExcerpt(t *testing.T) {
 	}
 }
 
+func TestTextIsReadInItsCharset(t *testing.T) {
+	for name, test := range map[string]struct{ charset, raw, want string }{
+		"latin-1 is read as windows-1252": {"ISO-8859-1", "Caf\xe9 \x93\xa35\x94", "Café “£5”"},
+		"iso-2022-jp":                     {"iso-2022-jp", "\x1b$B$3$s$K$A$O\x1b(B", "こんにちは"},
+		"shift_jis":                       {"Shift_JIS", "\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd", "こんにちは"},
+		"undeclared utf-8":                {"", "Café", "Café"},
+		"us-ascii that is utf-8":          {"us-ascii", "Café", "Café"},
+		"utf-8 cut mid character":         {"us-ascii", "Café caf\xc3", "Café caf\xc3"},
+		"undeclared and not utf-8":        {"", "Caf\xe9", "Café"},
+		"unknown charset and not utf-8":   {"x-made-up", "Caf\xe9", "Café"},
+		"utf-8 is never guessed at":       {"utf-8", "Caf\xe9", "Caf\xe9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, test.want, string(toUTF8([]byte(test.raw), test.charset)))
+		})
+	}
+}
+
 func TestPaginateMissingFolderIsEmpty(t *testing.T) {
 	account, _, ctx := newTestAccount(t)
 

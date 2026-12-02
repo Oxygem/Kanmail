@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"mime"
 	"os"
 
 	"github.com/emersion/go-imap/v2"
@@ -299,6 +300,7 @@ func (c *IMAPConnectionWrapper) connect(ctx context.Context) (imapinterface.IMAP
 			options := &imapclient.Options{
 				UnilateralDataHandler: c.unilateralHandler(),
 				TLSConfig:             tlsConfig,
+				WordDecoder:           &mime.WordDecoder{CharsetReader: charsetReader},
 			}
 			if constants.ENV_DEBUG_IMAP_IO != "" {
 				options.DebugWriter = os.Stdout

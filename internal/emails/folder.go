@@ -370,7 +370,7 @@ func (f *Folder) FetchEmailAndSource(ctx context.Context, uid imap.UID) (*types.
 		return nil, "", fmt.Errorf("failed to get email parts: %w", err)
 	}
 
-	source := string(f.decodePart(ctx, resp[uid]))
+	source := string(toUTF8(f.decodePart(ctx, resp[uid]), part.Charset))
 	if part.Type == "text/plain" {
 		source = util.TextToHTML(source)
 	}
@@ -1285,7 +1285,8 @@ func (f *Folder) fetchEmailHeadersWithConnection(
 		}
 
 		// Strip all HTML (whatever the content type)
-		email.Excerpt = makeExcerpt(string(htmlStripper.SanitizeBytes(f.decodePart(ctx, partResp))))
+		text := toUTF8(f.decodePart(ctx, partResp), partResp.Charset)
+		email.Excerpt = makeExcerpt(string(htmlStripper.SanitizeBytes(text)))
 	}
 
 	return emails, nil
