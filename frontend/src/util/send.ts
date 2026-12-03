@@ -186,6 +186,25 @@ export function isDraft(message: DraftMessage): boolean {
   return _.isNumber(message.folderUids.drafts);
 }
 
+export type ReplyWindowMode = "reply" | "reply-all" | "forward";
+
+export function openReplyWindow(
+  message: DraftMessage & { folderName: string; uid: number },
+  mode: ReplyWindowMode,
+) {
+  // There's nobody to reply to on our own unsent draft: carry on writing it
+  if (mode !== "forward" && isDraft(message)) {
+    return openDraft(message);
+  }
+
+  return AppService.OpenSendWindow({
+    mode,
+    accountID: message.accountID,
+    folderName: message.folderName,
+    uid: message.uid,
+  });
+}
+
 export function openDraft(message: DraftMessage) {
   return AppService.OpenSendWindow({
     mode: "draft",

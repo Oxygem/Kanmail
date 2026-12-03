@@ -1,12 +1,12 @@
 import _ from "lodash";
 
 import { AppService } from "../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
-import type EmailColumnThread from "./components/emails/EmailColumnThread.tsx";
 import type EmailsApp from "./components/emails/EmailsApp.tsx";
 import type QuickReply from "./components/emails/QuickReply.tsx";
 import type { Mode as QuickReplyMode } from "./components/emails/QuickReply.tsx";
 import cheatsheetStore from "./stores/cheatsheet.ts";
 import commandStore from "./stores/command.ts";
+import type { Thread } from "./stores/emails/base.ts";
 import requestStore from "./stores/request.ts";
 import searchStore from "./stores/search.ts";
 import settingsStore from "./stores/settings.ts";
@@ -32,6 +32,41 @@ export interface Binding {
 }
 
 type Scope = "always" | "global" | "thread";
+
+// What the shortcuts, command bar and reader need of whatever is showing the
+// thread they act on: a board card, or a search result
+export interface ThreadComponent {
+  props: {
+    thread: Thread;
+    columnId: string;
+    getPreviousThread: () => ThreadComponent | undefined;
+    getNextThread: () => ThreadComponent | undefined;
+    getPreviousColumn: () => any;
+    getNextColumn: () => any;
+  };
+  element: Element | null;
+
+  setHover: (state?: boolean) => void;
+  isBusy: () => boolean;
+  isWelcome: () => boolean;
+  isStarred: () => boolean;
+  isDeleteOnTrash: () => boolean;
+
+  setIsMoving: (targetFolder: string) => void;
+  undoSetIsMoving: () => void;
+  // A search result outlives its move, and has to follow it to stay openable
+  setMoveSent?: () => void;
+  setMoved?: () => void;
+
+  handleClick: () => void;
+  handleClickStar: (ev: any) => void;
+  handleClickMove: (ev: any) => void;
+  handleClickArchive: (ev: any) => void;
+  handleClickTrash: (ev: any) => void;
+  handleClickReply: (ev: any) => void;
+  handleClickReplyAll: (ev: any) => void;
+  handleClickForward: (ev: any) => void;
+}
 
 interface Shortcut {
   id: string;
@@ -102,7 +137,7 @@ class Keyboard {
   private suspenders = new Set<symbol>();
 
   // The thread currently in keyboard focus (hovered or last-selected).
-  currentComponent: EmailColumnThread | null = null;
+  currentComponent: ThreadComponent | null = null;
 
   // The mounted EmailsApp, used to find a thread to focus when entering
   // keyboard mode with nothing selected.
@@ -248,7 +283,7 @@ class Keyboard {
 
   /* Thread selection */
 
-  setThreadComponent = (component: EmailColumnThread | null) => {
+  setThreadComponent = (component: ThreadComponent | null) => {
     if (component === this.currentComponent) {
       return;
     }
@@ -265,7 +300,7 @@ class Keyboard {
   };
 
   selectThread = (
-    thread: EmailColumnThread | null | undefined,
+    thread: ThreadComponent | null | undefined,
     scrollToBlockOption: ScrollLogicalPosition | false,
   ): boolean => {
     if (!thread) return false;
@@ -312,13 +347,13 @@ class Keyboard {
     );
 
   // Used by the command bar when a move completes.
-  setMovingCurrentThread = () => {
+  setMovingCurrentThread = (targetFolder: string) => {
     const component = this.currentComponent;
     if (!component) return;
     this.selectNextThread() ||
       this.selectPreviousThread() ||
       threadStore.close();
-    component.setIsMoving();
+    component.setIsMoving(targetFolder);
   };
 
   /* Click-handler helpers — used by the per-thread action icons. These
@@ -402,9 +437,10 @@ function selectAfterThreadAction(ev: { shiftKey: boolean }) {
   }
 }
 
-// Escape is always-on so overlays (search/control/cheatsheet) close even when
+// Escape is always-on so overlays (control/cheatsheet) close even when
 // keyboard is suspended by their own input. Closing the thread is gated to
-// not-suspended so it doesn't dismiss threads behind a settings panel.
+// not-suspended so it doesn't dismiss threads behind a settings panel. Search
+// steps back through its own levels ahead of this, see Search.tsx.
 keyboard.register({
   id: "modal.close",
   description: "Close open modal, search, or thread",
@@ -413,10 +449,6 @@ keyboard.register({
   handler: () => {
     if (cheatsheetStore.props.open) {
       cheatsheetStore.close();
-      return;
-    }
-    if (searchStore.props.isSearching) {
-      searchStore.close();
       return;
     }
     if (commandStore.props.open) {
@@ -598,7 +630,7 @@ keyboard.register({
 const openReply = (
   ev,
   mode: QuickReplyMode,
-  openWindow: (component: EmailColumnThread, ev) => void,
+  openWindow: (component: ThreadComponent, ev) => void,
 ) => {
   const component = keyboard.currentComponent;
   if (!component) {

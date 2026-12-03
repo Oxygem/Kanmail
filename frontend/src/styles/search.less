@@ -1,0 +1,499 @@
+/*
+    Search — Quick find under the search field, and the Results page that takes
+    the board's place. Both list the same result row.
+*/
+
+// Keep in sync with sidebar.less — Quick find must fit beside it.
+@sidebarWidth: 214px;
+@quickFindWidth: 660px;
+// The reader covers all but this much of the board (see thread.less)
+@besideThreadWidth: 30%;
+@wrapRowsBelow: 900px;
+// Under the field, Quick find at full width no longer fits beside the sidebar
+@spanToolbarBelow: 1100px;
+
+section#columns {
+  // The field shrinks with the toolbar, as it did as the toolbar's own child
+  div.km-search-wrap {
+    position: relative;
+    display: flex;
+    min-width: 0;
+  }
+
+  div.km-columns-row {
+    &.behind-quick-find > * {
+      opacity: 0.32;
+      pointer-events: none;
+    }
+
+    &.behind-results {
+      display: none;
+    }
+  }
+
+  /* -------------------------------- the row ------------------------------ */
+  div.km-result {
+    display: grid;
+    grid-template-columns: 160px minmax(0, 1fr) 112px 72px;
+    grid-template-areas: "who what tag when";
+    column-gap: 20px;
+    row-gap: 6px;
+    align-items: center;
+    min-height: 60px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--divider);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.4;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--side-active);
+    }
+
+    // The tint of the sidebar's active folder
+    &.selected {
+      background: var(--grad-soft);
+    }
+
+    &.in-transit {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    .who,
+    .what {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .who {
+      grid-area: who;
+    }
+
+    .what {
+      grid-area: what;
+    }
+
+    .name,
+    .subject .text,
+    .preview,
+    .acct-name {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    .name {
+      font-weight: 600;
+    }
+
+    .acct {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--muted);
+
+      .dot {
+        flex: none;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+      }
+    }
+
+    .subject {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+      color: var(--sub);
+    }
+
+    &.unread .subject .text {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    &.deleted .subject .text {
+      text-decoration: line-through;
+    }
+
+    .indicators {
+      flex: none;
+      display: inline-flex;
+      gap: 9px;
+      font-size: 11px;
+      color: var(--muted);
+
+      &:empty {
+        display: none;
+      }
+
+      i.fa-star {
+        color: var(--brand-pink);
+      }
+    }
+
+    .preview {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    mark {
+      padding: 0 2px;
+      border-radius: 3px;
+      background: var(--hit);
+      color: var(--ink);
+    }
+
+    .tag {
+      grid-area: tag;
+      justify-self: start;
+      max-width: 100%;
+      height: 24px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 22px;
+
+      &.column {
+        background: var(--hit);
+        color: var(--ink);
+      }
+
+      &.folder {
+        border-color: var(--ring);
+        color: var(--muted);
+      }
+    }
+
+    .when {
+      grid-area: when;
+      text-align: right;
+      white-space: nowrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  }
+
+  h4.group-title {
+    display: flex;
+    align-items: baseline;
+    margin: 0;
+    padding: 20px 12px 8px;
+    border-bottom: 1px solid var(--divider);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+
+    span + span::before {
+      content: "·";
+      margin: 0 7px;
+    }
+
+    .pending {
+      font-weight: normal;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+  }
+
+  p.km-result-empty {
+    margin: 0;
+    padding: 18px 12px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  p.km-result-failure {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 0 12px;
+    font-size: 12px;
+    color: var(--muted);
+
+    i {
+      color: var(--danger);
+    }
+
+    button.btn-retry {
+      height: 44px;
+      padding: 0 8px;
+      background: transparent;
+      color: var(--new-ink);
+      font-size: 12px;
+      font-weight: 600;
+
+      &:hover {
+        text-decoration: underline;
+      }
+    }
+  }
+
+  /* ------------------------------ Quick find ----------------------------- */
+  div.km-quick-find {
+    position: absolute;
+    top: calc(100% + 9px);
+    left: 0;
+    // Over the board, under the reader and the overlays
+    z-index: 8;
+    display: flex;
+    flex-direction: column;
+    width: @quickFindWidth;
+    max-width: calc(100vw - @sidebarWidth - 36px);
+    max-height: calc(100vh - @topHeight - 20px);
+    padding: 8px;
+    border: 1px solid var(--ring);
+    border-radius: var(--r-lg);
+    background: var(--bg);
+    box-shadow: var(--shadow-win);
+    color: var(--ink);
+
+    // Kept mounted with its selection for when the thread closes
+    &.behind-thread {
+      display: none;
+    }
+
+    .groups {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+    }
+
+    h4.group-title {
+      padding: 12px 12px 6px;
+      border-bottom: 0;
+    }
+
+    div.km-result {
+      grid-template-columns: 132px minmax(0, 1fr) minmax(0, max-content) 64px;
+      column-gap: 16px;
+      padding: 8px 12px;
+      border-bottom: 0;
+      border-radius: var(--r-sm);
+
+      // Selection follows the pointer here, which :hover would only shadow
+      &:hover:not(.selected) {
+        background: transparent;
+      }
+
+      .tag {
+        max-width: 140px;
+      }
+    }
+
+    .foot {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-top: 8px;
+      padding: 6px 4px 0 12px;
+      border-top: 1px solid var(--divider);
+      font-size: 12px;
+      color: var(--muted);
+
+      .hints {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 16px;
+        min-height: 44px;
+      }
+
+      button.btn-see-all {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        margin-left: auto;
+        padding: 0 12px;
+        border-radius: var(--r-sm);
+        background: transparent;
+        color: var(--new-ink);
+        font-size: 13px;
+        font-weight: 700;
+        white-space: nowrap;
+
+        &.selected {
+          background: var(--grad-soft);
+        }
+      }
+    }
+  }
+
+  /* ----------------------------- Results page ---------------------------- */
+  div.km-results {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 22px 32px 0;
+    color: var(--ink);
+
+    .results-head {
+      flex: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 4px 14px;
+      margin-bottom: 14px;
+
+      h3 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 700;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+      }
+
+      .summary {
+        font-size: 13px;
+        color: var(--muted);
+      }
+    }
+
+    .tabs {
+      flex: none;
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--divider);
+      overflow-x: auto;
+      scrollbar-width: none;
+
+      button.btn-tab {
+        flex: none;
+        height: 44px;
+        margin-bottom: -1px;
+        padding: 0 14px;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        background: transparent;
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+
+        b {
+          margin-left: 4px;
+          font-weight: normal;
+        }
+
+        &:hover {
+          color: var(--ink);
+        }
+
+        &.active {
+          border-bottom-color: var(--brand-pink);
+          color: var(--ink);
+        }
+      }
+    }
+
+    .results-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding-bottom: 28px;
+    }
+
+    .show-older {
+      display: flex;
+      justify-content: center;
+      padding-top: 14px;
+
+      button.btn-older {
+        .km-btn-ghost-skin();
+        height: 44px;
+        padding: 0 18px;
+        border-radius: var(--r-md);
+        font-size: 13px;
+        font-weight: 600;
+      }
+    }
+
+    // Narrowed to who and what, in the strip of board the reader leaves showing
+    &.beside-thread {
+      width: @besideThreadWidth;
+      padding: 16px 8px 0;
+
+      .results-head {
+        margin: 0 12px 10px;
+
+        h3 {
+          font-size: 16px;
+        }
+
+        .summary {
+          display: none;
+        }
+      }
+
+      div.km-result {
+        grid-template-columns: 104px minmax(0, 1fr);
+        grid-template-areas: "who what";
+        column-gap: 12px;
+
+        .tag,
+        .when,
+        .indicators {
+          display: none;
+        }
+      }
+    }
+  }
+
+  button.btn-retry,
+  button.btn-see-all,
+  button.btn-tab,
+  button.btn-older {
+    &:focus-visible {
+      outline: 2px solid var(--brand-pink);
+      outline-offset: -2px;
+    }
+  }
+
+  @media (max-width: @spanToolbarBelow) {
+    div.km-toolbar {
+      position: relative;
+    }
+
+    div.km-search-wrap {
+      position: static;
+    }
+
+    div.km-quick-find {
+      top: 100%;
+      left: 18px;
+      width: calc(100% - 36px);
+      max-width: @quickFindWidth;
+    }
+  }
+
+  // Not designed for: who and when share a line, then what, then where
+  @media (max-width: @wrapRowsBelow) {
+    div.km-results:not(.beside-thread) div.km-result,
+    div.km-quick-find div.km-result {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "who when"
+        "what what"
+        "tag tag";
+    }
+  }
+}

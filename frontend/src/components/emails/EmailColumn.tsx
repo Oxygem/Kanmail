@@ -5,7 +5,7 @@ import { ALIAS_FOLDERS, INBOX } from "../../constants.ts";
 import { subscribe } from "../../stores/base.tsx";
 import { getColumnMetaStore, getColumnStore, IColumnProps } from "../../stores/columns.ts";
 import { Thread } from "../../stores/emails/base.ts";
-import { getEmailStore } from "../../stores/emails/controller.ts";
+import mainEmailStore from "../../stores/emails/main.ts";
 import filterStore from "../../stores/filters.ts";
 import settingsStore from "../../stores/settings.ts";
 import { createThreadDropTarget } from "../../util/dnd.ts";
@@ -34,13 +34,13 @@ export class EmailColumn extends React.Component<IEmailColumnProps> {
   dropTarget = createThreadDropTarget(() => this.props.id, moveOrCopyThread);
 
   componentDidMount() {
-    getEmailStore().onShowFolder(this.props.id);
+    mainEmailStore.onShowFolder(this.props.id);
   }
 
   componentDidUpdate(prevProps) {
     // Columns are keyed by index, so the same instance can switch folder
     if (prevProps.id !== this.props.id) {
-      getEmailStore().onShowFolder(this.props.id);
+      mainEmailStore.onShowFolder(this.props.id);
     }
   }
 
@@ -53,7 +53,7 @@ export class EmailColumn extends React.Component<IEmailColumnProps> {
       return;
     }
 
-    getEmailStore().syncFolderEmails(this.props.id, {});
+    mainEmailStore.syncFolderEmails(this.props.id, {});
   };
 
   getMoreEmails = () => {
@@ -65,7 +65,7 @@ export class EmailColumn extends React.Component<IEmailColumnProps> {
       return;
     }
 
-    getEmailStore().getFolderEmails(this.props.id, {});
+    mainEmailStore.getFolderEmails(this.props.id, {});
   };
 
   renderEmailThreads(threads) {
@@ -189,7 +189,7 @@ export class EmailColumn extends React.Component<IEmailColumnProps> {
     // TODO: scale this against total size (80% of 1M is much more than of 100)
     const allAccounts = scrollTop + clientHeight >= (scrollHeight * 0.8);
 
-    getEmailStore().onScrollFolder(this.props.id, allAccounts);
+    mainEmailStore.onScrollFolder(this.props.id, allAccounts);
 
     this.lastScrollTop = scrollTop;
   };

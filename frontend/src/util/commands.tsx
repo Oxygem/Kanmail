@@ -2,11 +2,10 @@ import _ from "lodash";
 import React from "react";
 
 import { AppService } from "../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
-import type EmailColumnThread from "../components/emails/EmailColumnThread.tsx";
-import keyboard from "../keyboard.ts";
+import keyboard, { ThreadComponent } from "../keyboard.ts";
 import cheatsheetStore from "../stores/cheatsheet.ts";
 import commandStore, { CommandOption, CommandPage } from "../stores/command.ts";
-import { getEmailStore } from "../stores/emails/controller.ts";
+import mainEmailStore from "../stores/emails/main.ts";
 import requestStore from "../stores/request.ts";
 import searchStore from "../stores/search.ts";
 import settingsStore from "../stores/settings.ts";
@@ -44,11 +43,11 @@ export function buildAddColumnPage(): CommandPage {
 function setAccountFilter(accountID: string | null) {
   settingsStore.setCurrentAccount(accountID);
   // The column date watermark depends on the account filter, rebuild threads
-  getEmailStore().processEmailChanges({ forceProcess: true });
+  mainEmailStore.processEmailChanges({ forceProcess: true });
   trackEvent("AccountFilter");
 }
 
-export function buildMovePage(component: EmailColumnThread): CommandPage {
+export function buildMovePage(component: ThreadComponent): CommandPage {
   const subject = component.props.thread[0].subject;
   const moveData = getMoveDataFromThreadComponent(component);
 
@@ -99,7 +98,7 @@ export function buildRootPage(): CommandPage {
     addOption(
       threadOptions,
       "thread.star",
-      component.state.starred ? "Unstar" : "Star",
+      component.isStarred() ? "Unstar" : "Star",
       () => {
         component.handleClickStar(fakeEvent());
       },

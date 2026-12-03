@@ -180,7 +180,6 @@ export interface IPaginateOptions extends PaginateOptions {
 // Note that this does *not* inherit from BaseStore as it should not be
 // subscribed to by components - that's ColumnStore's job.
 export default class BaseEmails {
-  active: boolean;
   processEmailChanges: (options: Partial<ISyncOptions>) => void;
   emails: Map<string, IEmail>;
   // accountFolderUidToEmail: Map<string, Map<string, IEmail>>;
@@ -199,8 +198,6 @@ export default class BaseEmails {
   accountFolderThreads: Map<string, Map<string, Thread[]>>;
 
   constructor() {
-    this.active = false;
-
     // Initialise emails/meta objects
     this.reset();
 
@@ -668,6 +665,18 @@ export default class BaseEmails {
     });
   }
 
+  // Set or clear a flag in the store only, without pushing updates
+  setEmailsFlag(accountMessageIds: string[], flag: Flag, isSet: boolean) {
+    _.each(accountMessageIds, (messageId) => {
+      const email = this.emails.get(messageId);
+
+      if (email && _.includes(email.flags, flag) !== isSet) {
+        email.flags = isSet ? [...email.flags, flag] : _.without(email.flags, flag);
+        this.dirtyAccounts.add(email.accountID);
+      }
+    });
+  }
+
   // Thread a single account's emails into a folder name -> threads map.
   // Threading never crosses accounts: message references and the subject
   // table are both account-prefixed.
@@ -718,9 +727,8 @@ export default class BaseEmails {
   _processEmailChanges(opts: Partial<ISyncOptions>[][] = []) {
     /*
       Turn our single global list of emails into threads and assign to
-      folders/columns, pushing updates to the relevant `ColumnStores` on
-      changes. Only accounts flagged dirty since the last process are
-      re-threaded, other accounts reuse their cached threads.
+      folders, publishing the result. Only accounts flagged dirty since the
+      last process are re-threaded, other accounts reuse their cached threads.
     */
 
     if (opts.length > 0) {
@@ -734,10 +742,6 @@ export default class BaseEmails {
         options.forceProcess = true
       };
     })
-
-    if (!this.active) {
-      return;
-    }
 
     const processStart = performance.now();
 
@@ -792,46 +796,7 @@ export default class BaseEmails {
 
     const renderStart = performance.now();
 
-    ReactDOM.unstable_batchedUpdates(() => {
-      _.each(getColumnStoreKeys(), (columnName) => {
-        const store = getColumnStore(columnName);
-        const metaStore = getColumnMetaStore(columnName);
-
-        let threads = folderEmails.get(columnName) || [];
-        // Trash is a special case - we don't actually want the entire thread but only the
-        // trashed messages within. The thread still needs to exist so we can show trashed
-        // messages within threads in other folders.
-        if (columnName === "trash") {
-          threads = _.map(threads, (thread) =>
-            makeThread(
-              // @ts-ignore
-              _.clone(_.filter(thread, (msg) => msg.folderUids["trash"]))
-            )
-          );
-        }
-
-        // Only render threads down to the column's date watermark - anything
-        // older may be incomplete and would later insert *above* the user's
-        // scroll position as other accounts paginate that far back.
-        const watermark = this.getFolderDateWatermark(columnName);
-        if (watermark) {
-          const watermarkTime = watermark.getTime();
-          threads = _.filter(
-            threads,
-            (thread) => thread.latestTimestamp >= watermarkTime
-          );
-        }
-
-        // Always update the main column
-        const forceProcess = options.forceProcess || false;
-
-        // Push to the column and meta stores
-        store.setThreads(threads, { ...options, forceProcess });
-        _.each(this.meta[columnName], (meta, accountKey) =>
-          metaStore.setAccountMeta(accountKey, meta)
-        );
-      });
-    });
+    ReactDOM.unstable_batchedUpdates(() => this.publishThreads(folderEmails, options));
 
     const renderTaken = (performance.now() - renderStart).toFixed(2);
     console.info(
@@ -839,6 +804,47 @@ export default class BaseEmails {
     );
 
     this.onProcessedEmailChanges(folderEmails);
+  }
+
+  protected publishThreads(folderEmails: Map<string, Thread[]>, options: Partial<ISyncOptions>): void {
+    _.each(getColumnStoreKeys(), (columnName) => {
+      const store = getColumnStore(columnName);
+      const metaStore = getColumnMetaStore(columnName);
+
+      let threads = folderEmails.get(columnName) || [];
+      // Trash is a special case - we don't actually want the entire thread but only the
+      // trashed messages within. The thread still needs to exist so we can show trashed
+      // messages within threads in other folders.
+      if (columnName === "trash") {
+        threads = _.map(threads, (thread) =>
+          makeThread(
+            // @ts-ignore
+            _.clone(_.filter(thread, (msg) => msg.folderUids["trash"]))
+          )
+        );
+      }
+
+      // Only render threads down to the column's date watermark - anything
+      // older may be incomplete and would later insert *above* the user's
+      // scroll position as other accounts paginate that far back.
+      const watermark = this.getFolderDateWatermark(columnName);
+      if (watermark) {
+        const watermarkTime = watermark.getTime();
+        threads = _.filter(
+          threads,
+          (thread) => thread.latestTimestamp >= watermarkTime
+        );
+      }
+
+      // Always update the main column
+      const forceProcess = options.forceProcess || false;
+
+      // Push to the column and meta stores
+      store.setThreads(threads, { ...options, forceProcess });
+      _.each(this.meta[columnName], (meta, accountKey) =>
+        metaStore.setAccountMeta(accountKey, meta)
+      );
+    });
   }
 
   protected onProcessedEmailChanges(_folderEmails: Map<string, Thread[]>): void {

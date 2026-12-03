@@ -1,7 +1,6 @@
 import _ from "lodash";
 import React from "react";
 
-import { AppService } from "../../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
 import { Address } from "../../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
 import Tooltip from "../../components/Tooltip.tsx";
 import { ALIAS_FOLDERS, INBOX } from "../../constants.ts";
@@ -9,7 +8,6 @@ import keyboard from "../../keyboard.ts";
 import { getColumnStore } from "../../stores/columns.ts";
 import commandStore from "../../stores/command.ts";
 import { IEmail, Thread } from "../../stores/emails/base.ts";
-import { getEmailStore } from "../../stores/emails/controller.ts";
 import mainEmailStore from "../../stores/emails/main.ts";
 import requestStore from "../../stores/request.ts";
 import settingsStore from "../../stores/settings.ts";
@@ -17,7 +15,7 @@ import threadStore from "../../stores/thread.ts";
 import { trackEvent } from "../../util/analytics.ts";
 import { buildMovePage } from "../../util/commands.tsx";
 import { endThreadDrag, startThreadDrag } from "../../util/dnd.ts";
-import { isDraft, openDraft } from "../../util/send.ts";
+import { openReplyWindow, ReplyWindowMode } from "../../util/send.ts";
 import {
   capitalizeFirstLetter,
   formatAddress,
@@ -28,32 +26,12 @@ import {
   collectVisibleThreadComponents,
   getMoveDataFromThreadComponent,
   getThreadColumnMessageIds,
+  getThreadFolderMessageIds,
 } from "../../util/threads.js";
 import { EmailColumn } from "./EmailColumn.tsx";
 
 // MediaQueryList tracks changes live, so .matches is always current
 const darkModeMediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-
-/*
-    Return a map of folder -> UIDs for all messages in this thread.
-*/
-function getThreadFolderMessageIds(thread) {
-  return _.reduce(
-    thread,
-    (memo, message) => {
-      _.each(message.folderUids, (uid, folderName) => {
-        if (!memo[folderName]) {
-          memo[folderName] = [];
-        }
-
-        memo[folderName].push(uid);
-      });
-
-      return memo;
-    },
-    {}
-  );
-}
 
 function isInAnyFolder(message: IEmail): boolean {
   return Boolean(message.welcome) || !_.isEmpty(message.folderUids);
@@ -133,7 +111,7 @@ export default class EmailColumnThread extends React.Component<
     ) {
       // Mark the emails as read in the global email store
       if (this.state.unread) {
-        getEmailStore().setEmailsRead(
+        mainEmailStore.setEmailsRead(
           _.map(
             this.props.thread,
             (message) => `${message.accountID}-${message.messageId}`
@@ -212,6 +190,10 @@ export default class EmailColumnThread extends React.Component<
 
   isBusy = () => {
     return this.state.locked;
+  };
+
+  isStarred = () => {
+    return this.state.starred;
   };
 
   // The app-generated welcome thread renders and navigates like any other
@@ -347,7 +329,6 @@ export default class EmailColumnThread extends React.Component<
     }
 
     threadStore.open(
-      this,
       this.props.thread,
       // On close set this thread to an unopened state
       () => {
@@ -355,6 +336,7 @@ export default class EmailColumnThread extends React.Component<
           open: false,
         });
       },
+      this.props.columnId,
     );
   };
 
@@ -384,7 +366,7 @@ export default class EmailColumnThread extends React.Component<
     // Star the emails in the store - but don't sync the changes everywhere
     // instead we keep the starred state local to this component, to avoid
     // re-rendering the whole column.
-    const emailStore = getEmailStore();
+    const emailStore = mainEmailStore;
     let action = this.state.starred
       ? emailStore.unstarEmails
       : emailStore.starEmails;
@@ -427,27 +409,14 @@ export default class EmailColumnThread extends React.Component<
     commandStore.open(buildMovePage(this));
   };
 
-  openSendWindow(ev, mode: "reply" | "reply-all" | "forward") {
+  openSendWindow(ev, mode: ReplyWindowMode) {
     ev.stopPropagation();
 
     if (this.isWelcome()) {
       return;
     }
 
-    const latestMessage = this.props.thread[0];
-
-    // There's nobody to reply to on our own unsent draft: carry on writing it
-    if (mode !== "forward" && isDraft(latestMessage)) {
-      openDraft(latestMessage);
-      return;
-    }
-
-    AppService.OpenSendWindow({
-      mode,
-      accountID: latestMessage.accountID,
-      folderName: latestMessage.folderName,
-      uid: latestMessage.uid,
-    })
+    openReplyWindow(this.props.thread[0], mode);
   }
 
   handleClickReply = (ev) => this.openSendWindow(ev, "reply");
@@ -536,7 +505,7 @@ export default class EmailColumnThread extends React.Component<
     // Top up the affected columns, letting the store pick which accounts to
     // paginate (those holding back the date watermark)
     _.each(allMessageFolderUids, (_, folderName) => {
-      getEmailStore().onScrollFolder(folderName, false);
+      mainEmailStore.onScrollFolder(folderName, false);
     });
   };
 
@@ -546,7 +515,7 @@ export default class EmailColumnThread extends React.Component<
       previousState,
       folderFilter,
       ({ accountKey, uids, folderName }) =>
-        getEmailStore().moveEmails(accountKey, uids, folderName, targetFolder)
+        mainEmailStore.moveEmails(accountKey, uids, folderName, targetFolder)
     );
   };
 
@@ -556,7 +525,7 @@ export default class EmailColumnThread extends React.Component<
       previousState,
       null,
       ({ accountKey, uids, folderName }) =>
-        getEmailStore().deleteEmails(accountKey, folderName, uids)
+        mainEmailStore.deleteEmails(accountKey, folderName, uids)
     );
   };
 

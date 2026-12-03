@@ -44,6 +44,23 @@ export function ensureInView(element: HTMLElement, options: ScrollIntoViewOption
   }
 }
 
+// Scrolls the element's own list, up or down only. scrollIntoView moves every
+// scrollable ancestor, sideways too when the element is wider than the window.
+export function scrollIntoList(element: HTMLElement) {
+  const list = getScrollParent(element);
+  if (!list) {
+    return;
+  }
+
+  const rect = element.getBoundingClientRect();
+  const listRect = list.getBoundingClientRect();
+  if (rect.top < listRect.top) {
+    list.scrollTop -= listRect.top - rect.top;
+  } else if (rect.bottom > listRect.bottom) {
+    list.scrollTop += rect.bottom - listRect.bottom;
+  }
+}
+
 export function isPointInElement(x: number, y: number, element: Element): boolean {
   const rect = element.getBoundingClientRect();
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;

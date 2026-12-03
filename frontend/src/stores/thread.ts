@@ -11,7 +11,7 @@ import { BaseStore } from "./base.tsx";
 import { getColumnStore } from "./columns.ts";
 import contactsStore from "./contacts.ts";
 import { IEmail, Thread, makeThread } from "./emails/base.ts";
-import { getEmailStore } from "./emails/controller.ts";
+import mainEmailStore from "./emails/main.ts";
 import requestStore from "./request.ts";
 import settingsStore from "./settings.ts";
 
@@ -193,12 +193,18 @@ class ThreadStore extends BaseStore {
     this.isOpen = false;
   }
 
-  open(component, thread, onClose, knownBodies?: Map<string, string>) {
+  // Opened from a board card, its column narrows beside the reader and the
+  // rest hide. Search results open over whatever is there.
+  open(thread: Thread, onClose: () => void, columnId?: string) {
     if (this.isOpen) {
       this.close(false);
     }
 
-    this.hideOtherColumns(component.props.columnId);
+    if (columnId) {
+      this.hideOtherColumns(columnId);
+    } else {
+      this.showAllColumns();
+    }
 
     this.onClose = onClose;
     this.isOpen = true;
@@ -211,11 +217,11 @@ class ThreadStore extends BaseStore {
     this.triggerUpdate();
 
     // Now, actually load the thread!
-    this.loadThread(thread, knownBodies);
+    this.loadThread(thread);
 
     // Loading captured which messages are new, from here on they're read - the
     // server only reports it on the next sync
-    getEmailStore().setEmailsRead(_.map(thread, message => message.accountMessageId));
+    mainEmailStore.setEmailsRead(_.map(thread, message => message.accountMessageId));
   }
 
   loadThread(thread: Thread, knownBodies?: Map<string, string>) {

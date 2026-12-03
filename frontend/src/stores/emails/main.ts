@@ -30,9 +30,6 @@ class MainEmails extends BaseEmails {
   constructor() {
     super();
 
-    // We start with the main store active!
-    this.active = true;
-
     // Track which folders we've initialized
     this.initializedFolderNames = new Set();
   }

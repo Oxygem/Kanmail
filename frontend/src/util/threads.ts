@@ -5,7 +5,7 @@ import EmailColumnThread from "../components/emails/EmailColumnThread.tsx";
 import { ALIAS_FOLDERS } from "../constants.ts";
 import { getColumnStore } from "../stores/columns.ts";
 import { CommandOption } from "../stores/command.ts";
-import { getEmailStore } from "../stores/emails/controller.ts";
+import mainEmailStore from "../stores/emails/main.ts";
 import filterStore from "../stores/filters.ts";
 import requestStore from "../stores/request.ts";
 import settingsStore from "../stores/settings.ts";
@@ -19,10 +19,10 @@ export function moveOrCopyThread(
   setIsMovingFunction =
     setIsMovingFunction || moveData.sourceThreadComponent.setIsMoving;
   // @ts-ignore
-  setIsMovingFunction();
+  setIsMovingFunction(targetFolder);
 
   const { messageUids, oldColumn, accountID, thread } = moveData;
-  const emailStore = getEmailStore();
+  const emailStore = mainEmailStore;
 
   const accountSettings = settingsStore.getAccountSettings(accountID);
   // Copy-from-inbox only applies when filing into a workflow column (eg a
@@ -51,14 +51,14 @@ export function moveOrCopyThread(
   };
 
   const moveThread = () => {
+    moveData.sourceThreadComponent.setMoveSent?.();
     handler(accountID, messageUids, oldColumn, targetFolder)
       .then(() => {
-        emailStore.syncFolderEmails(oldColumn, { accountIDs: [accountID] });
-        emailStore
-          .syncFolderEmails(targetFolder, {
-            accountIDs: [accountID],
-          })
-          .then(() => targetColumnStore.removeIncomingThread(thread));
+        const syncs = _.map([oldColumn, targetFolder], (folderName) =>
+          emailStore.syncFolderEmails(folderName, { accountIDs: [accountID] })
+        );
+        syncs[1].then(() => targetColumnStore.removeIncomingThread(thread));
+        Promise.all(syncs).then(() => moveData.sourceThreadComponent.setMoved?.());
       })
       .catch((e) => {
         // Nothing moved server side, so roll the UI back rather than leaving the
@@ -75,6 +75,27 @@ export function moveOrCopyThread(
     `Move to ${capitalizeFirstLetter(targetFolder)}`,
     moveThread,
     undoMove
+  );
+}
+
+/*
+    Return a map of folder -> UIDs for all messages in this thread.
+*/
+export function getThreadFolderMessageIds(thread): { [folderName: string]: number[] } {
+  return _.reduce(
+    thread,
+    (memo, message) => {
+      _.each(message.folderUids, (uid, folderName) => {
+        if (!memo[folderName]) {
+          memo[folderName] = [];
+        }
+
+        memo[folderName].push(uid);
+      });
+
+      return memo;
+    },
+    {}
   );
 }
 

@@ -6,7 +6,6 @@ import { ALIAS_FOLDERS } from "../../constants.ts";
 
 import { subscribe } from "../../stores/base.tsx";
 import { getColumnMetaStore } from "../../stores/columns.ts";
-import searchStore from "../../stores/search.js";
 import settingsStore from "../../stores/settings.ts";
 import { capitalizeFirstLetter } from "../../util/string.js";
 import Tooltip from "../Tooltip.tsx";
@@ -17,7 +16,6 @@ interface IEmailColumnHeaderProps {
   getNewEmails: () => void;
   getMoreEmails: () => void;
 
-  isSearching?: boolean;
   isLoading?: boolean;
   isSyncing?: boolean;
 
@@ -46,14 +44,9 @@ class EmailColumnHeader extends React.Component<IEmailColumnHeaderProps> {
     const column = this.props.id;
 
     // If we're an alias folder - capitalize it
-    const name = _.includes(ALIAS_FOLDERS, column)
+    return _.includes(ALIAS_FOLDERS, column)
       ? capitalizeFirstLetter(column)
       : column;
-
-    if (this.props.isSearching) {
-      return `${name} Search`;
-    }
-    return name;
   }
 
   renderLoadingIcons() {
@@ -172,8 +165,7 @@ function getWrappedEmailColumnHeader(id: string) {
   if (!wrappedEmailColumnHeaders[id]) {
     wrappedEmailColumnHeaders[id] = subscribe(
       getColumnMetaStore(id),
-      [settingsStore, ["currentAccount"]],
-      [searchStore, ["isSearching"]]
+      [settingsStore, ["currentAccount"]]
     )(EmailColumnHeader);
   }
   return wrappedEmailColumnHeaders[id];

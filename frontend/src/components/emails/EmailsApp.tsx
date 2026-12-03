@@ -7,6 +7,7 @@ import { subscribe } from "../../stores/base.tsx";
 import { getColumnMetaStore, getColumnStore } from "../../stores/columns.ts";
 import mainEmailStore from "../../stores/emails/main.ts";
 import filterStore from "../../stores/filters.ts";
+import searchStore, { SearchSurface } from "../../stores/search.ts";
 import settingsStore, { ISettings } from "../../stores/settings.ts";
 import systemStore from "../../stores/system.ts";
 import { trackEvent } from "../../util/analytics.ts";
@@ -17,16 +18,50 @@ import Cheatsheet from "./Cheatsheet.tsx";
 import CommandBar from "./CommandBar.tsx";
 import EmailColumn from "./EmailColumn.tsx";
 import Search from "./Search.jsx";
-import SearchResultsColumn from "./SearchResultsColumn.tsx";
+import SearchResults from "./SearchResults.tsx";
 import Sidebar from "./Sidebar.jsx";
 import Thread from "./Thread.jsx";
 import WelcomeSettings from "./WelcomeSettings.jsx";
 import WorkflowSwitcher from "./WorkflowSwitcher.tsx";
 
+interface IBoardProps {
+  surface: SearchSurface | null;
+  threadOpen: boolean;
+  children: React.ReactNode;
+}
+
+// The board stays mounted under a search, keeping its columns where they were
+// scrolled to: dimmed behind Quick find, out of sight behind the Results page
+@subscribe([searchStore, ["surface", "threadOpen"]])
+class Board extends React.Component<IBoardProps> {
+  componentDidUpdate(prevProps: IBoardProps) {
+    // A card last pointed at would otherwise still take the thread shortcuts
+    if (this.props.surface === "results" && prevProps.surface !== "results") {
+      keyboard.setThreadComponent(null);
+    }
+  }
+
+  handleClick = () => {
+    if (this.props.threadOpen) {
+      searchStore.stepBack();
+    }
+  };
+
+  render() {
+    const className = { quickFind: "behind-quick-find", results: "behind-results" }[this.props.surface || ""];
+
+    return (
+      <div className={`km-columns-row ${className || ""}`} onClick={this.handleClick}>
+        {this.props.children}
+      </div>
+    );
+  }
+}
+
 @subscribe(settingsStore)
 export default class EmailsApp extends React.Component<ISettings> {
   getNewEmailsInterval: ReturnType<typeof setInterval>;
-  columnRefs: (EmailColumn | SearchResultsColumn | null)[] = [];
+  columnRefs: (EmailColumn | null)[] = [];
 
   getFoldersToSync() {
     return _.uniq(_.concat(
@@ -95,6 +130,10 @@ export default class EmailsApp extends React.Component<ISettings> {
   // First visible thread in the first non-empty column — used by the keyboard
   // to enter keyboard mode when an arrow key is pressed with nothing selected.
   getFirstThreadComponent() {
+    if (searchStore.props.surface === "results") {
+      return;
+    }
+
     for (const ref of this.columnRefs) {
       const column = ref?.getDecoratedComponentInstance();
       const threads = column && collectVisibleThreadComponents(column.threadRefs);
@@ -183,17 +222,6 @@ export default class EmailsApp extends React.Component<ISettings> {
       );
     });
 
-    // Special far-right column showing search results from archive/trash,
-    // registered as the last column ref so keyboard navigation reaches it
-    columnElements.push(
-      <SearchResultsColumn
-        key="search-results"
-        getPreviousColumn={() => getColumn(columns.length - 1)}
-        getNextColumn={() => undefined}
-        ref={(ref) => (this.columnRefs[columns.length] = ref)}
-      />
-    );
-
     return columnElements;
   }
 
@@ -234,10 +262,13 @@ export default class EmailsApp extends React.Component<ISettings> {
       // }
       >
         {this.renderToolbar()}
-        <div className="km-columns-row">
+        {/* @ts-ignore */}
+        <Board>
           {this.renderColumns()}
           <AddNewColumnForm />
-        </div>
+        </Board>
+        {/* @ts-ignore */}
+        <SearchResults />
       </section>
     );
   }
