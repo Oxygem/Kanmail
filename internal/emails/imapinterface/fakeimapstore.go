@@ -306,7 +306,16 @@ func (s *fakeIMAPStore) createAllFoldersFromThreads() {
 
 	patterns := threadFolderPatterns(extraFolders)
 
-	var uidCounter imap.UID = 1
+	// Messages are collected first and given UIDs afterwards, oldest first, so
+	// a higher UID always means a newer message, as on a real server. Clients
+	// page a mailbox from the highest UID down: numbering in thread order
+	// (newest thread first) made the first page the oldest mail, and the
+	// newest arrived last, popping in above what was already on screen.
+	type pendingMessage struct {
+		folder *fakeFolderData
+		msg    *fakeMessage
+	}
+	var pending []pendingMessage
 
 	// Process each thread
 	for threadIdx, thread := range s.fakeThreads {
@@ -333,9 +342,6 @@ func (s *fakeIMAPStore) createAllFoldersFromThreads() {
 				targetFolder = email.Folder
 			}
 			folder := folderData[targetFolder]
-
-			uid := uidCounter
-			uidCounter++
 
 			if email.From != "" {
 				correspondent = parseFakeAddress(email.From)
@@ -382,7 +388,6 @@ func (s *fakeIMAPStore) createAllFoldersFromThreads() {
 			}
 
 			msg := &fakeMessage{
-				uid:         uid,
 				flags:       []imap.Flag{},
 				size:        uint32(len(email.Content) + len(email.Subject) + 500),
 				date:        msgDate,
@@ -422,9 +427,20 @@ func (s *fakeIMAPStore) createAllFoldersFromThreads() {
 				}
 			}
 
-			folder.messages.Set(uid, msg)
-			folder.exists++
+			pending = append(pending, pendingMessage{folder: folder, msg: msg})
 		}
+	}
+
+	slices.SortStableFunc(pending, func(a, b pendingMessage) int {
+		return a.msg.date.Compare(b.msg.date)
+	})
+
+	var uidCounter imap.UID = 1
+	for _, p := range pending {
+		p.msg.uid = uidCounter
+		p.folder.messages.Set(uidCounter, p.msg)
+		p.folder.exists++
+		uidCounter++
 	}
 
 	// Update uidNext for all folders and store them
