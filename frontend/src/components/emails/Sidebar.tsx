@@ -5,6 +5,7 @@ import { AppService } from "../../../bindings/github.com/oxygem/kanmail/internal
 import { subscribe } from "../../stores/base.tsx";
 import settingsStore from "../../stores/settings.ts";
 import systemStore from "../../stores/system.ts";
+import { trackEvent } from "../../util/analytics.ts";
 import Filters from "./Filters.jsx";
 import FooterStatus from "./FooterStatus.tsx";
 
@@ -13,6 +14,38 @@ export default class Sidebar extends React.Component {
   static propTypes = {
     styleSettings: PropTypes.object.isRequired,
   };
+
+  componentDidMount() {
+    systemStore.checkDefaultMailApp();
+  }
+
+  handleSetDefaultMailApp = () => {
+    trackEvent("DefaultMailAppPromptAccept");
+    systemStore.setAsDefaultMailApp();
+  };
+
+  handleDismissDefaultMailApp = () => {
+    trackEvent("DefaultMailAppPromptDismiss");
+    settingsStore.hideDefaultMailAppPrompt();
+  };
+
+  renderDefaultMailAppPrompt() {
+    const { supported, isDefault } = systemStore.props.defaultMailApp;
+    if (!supported || isDefault || settingsStore.props.system.hideDefaultMailAppPrompt) {
+      return null;
+    }
+
+    return (
+      <div className="default-mail-prompt">
+        <a className="close" onClick={this.handleDismissDefaultMailApp} title="Don't ask again">
+          <i className="fa fa-times" />
+        </a>
+        <div className="tt">Make Kanmail your default email app?</div>
+        <div className="ds">Email links will open in Kanmail. You can change this later in settings.</div>
+        <button onClick={this.handleSetDefaultMailApp}>Make default</button>
+      </div>
+    );
+  }
 
   render() {
     return (
@@ -28,6 +61,7 @@ export default class Sidebar extends React.Component {
         <Filters />
 
         <footer>
+          {this.renderDefaultMailAppPrompt()}
           <div className="sb-foot-row">
             <span className="ver" onClick={() => AppService.OpenMetaWindow()}>
               Kanmail {systemStore.props.currentVersion || "2.unknown"}
