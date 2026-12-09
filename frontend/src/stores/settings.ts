@@ -221,6 +221,11 @@ class SettingsStore extends BaseStore {
 		await this.putSettings(["system"]);
 	}
 
+	async hideDefaultMailAppPrompt() {
+		this.props.system.hideDefaultMailAppPrompt = true;
+		await this.putSettings(["system"]);
+	}
+
 	async setCurrentAccount(accountID: string | null) {
 		this.savePrevProps();
 		const value = accountID || "";

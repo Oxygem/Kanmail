@@ -251,6 +251,22 @@ func (a *AppService) OpenMailto(ctx context.Context, rawURL string) error {
 	return nil
 }
 
+type DefaultMailAppStatus struct {
+	Supported bool `json:"supported"`
+	IsDefault bool `json:"isDefault"`
+}
+
+func (a *AppService) GetDefaultMailAppStatus() DefaultMailAppStatus {
+	if !util.DefaultMailAppSupported() {
+		return DefaultMailAppStatus{}
+	}
+	return DefaultMailAppStatus{Supported: true, IsDefault: util.IsDefaultMailApp()}
+}
+
+func (a *AppService) SetAsDefaultMailApp() error {
+	return util.SetDefaultMailApp()
+}
+
 func (a *AppService) GetSendWindowPayload(ctx context.Context, token string) (*OpenSendWindowOptions, error) {
 	a.sendWindowPayloadsLock.Lock()
 	defer a.sendWindowPayloadsLock.Unlock()

@@ -102,6 +102,9 @@ type SystemSettings struct {
 	// when onboarding completes and cleared when the user dismisses it
 	ShowWelcomeEmail bool `json:"showWelcomeEmail"`
 
+	// Set when the user dismisses the prompt to make Kanmail the default mail app
+	HideDefaultMailAppPrompt bool `json:"hideDefaultMailAppPrompt"`
+
 	// Whether the sync status list (bottom of the sidebar footer) is expanded
 	StatusBarOpen bool `json:"statusBarOpen"`
 

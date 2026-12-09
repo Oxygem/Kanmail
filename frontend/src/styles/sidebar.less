@@ -213,6 +213,47 @@ section#sidebar {
     line-height: 16px;
     padding: 0 18px 12px;
 
+    div.default-mail-prompt {
+      position: relative;
+      margin-bottom: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--side-ring);
+      border-radius: 10px;
+
+      a.close {
+        position: absolute;
+        top: 6px;
+        right: 8px;
+        color: var(--faint);
+
+        &:hover {
+          color: var(--side-ink);
+        }
+      }
+
+      div.tt {
+        font-weight: 700;
+        color: var(--side-ink);
+        padding-right: 14px;
+      }
+
+      div.ds {
+        color: var(--faint);
+        margin: 3px 0 8px;
+      }
+
+      button {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 4px 12px;
+        border: 0;
+        border-radius: 99px;
+        background: var(--grad);
+        color: #fff;
+        cursor: pointer;
+      }
+    }
+
     div.sb-foot-row {
       display: flex;
       align-items: center;
