@@ -110,5 +110,10 @@ Section "uninstall"
 
     !insertmacro wails.unassociateFiles
 
+    # Written by Kanmail when the user makes it the default email app
+    DeleteRegKey HKCU "Software\Classes\Kanmail.mailto"
+    DeleteRegKey HKCU "Software\Kanmail"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "Kanmail"
+
     !insertmacro wails.deleteUninstaller
 SectionEnd

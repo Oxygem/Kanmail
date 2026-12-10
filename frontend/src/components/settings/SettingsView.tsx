@@ -6,7 +6,7 @@ import { AccountSettings, Address, CacheIntegrityResult, CacheStats, EventName, 
 import { Events } from "../../../wails/runtime.js";
 import Avatar from "../../components/Avatar.jsx";
 import ColorPicker from "../../components/ColorPicker.tsx";
-import keyboard from "../../keyboard.ts";
+import keyboard, { isMac } from "../../keyboard.ts";
 import { subscribe } from "../../stores/base.tsx";
 import requestStore, { RuntimeError } from "../../stores/request.ts";
 import settingsStore from "../../stores/settings.ts";
@@ -685,7 +685,7 @@ export default class SettingsView extends React.Component<ISettingsViewProps, IS
   }
 
   renderDefaultMailApp() {
-    const { supported, isDefault } = systemStore.props.defaultMailApp;
+    const { supported, isDefault, opensSettings } = systemStore.props.defaultMailApp;
     if (!supported) {
       return null;
     }
@@ -694,15 +694,16 @@ export default class SettingsView extends React.Component<ISettingsViewProps, IS
       <h3 className="sub sp">Default email app</h3>
       <div className="default-mail-app">
         {isDefault ? (
-          <span><i className="fa fa-check" /> Kanmail is your default email app. To switch back, pick another app in Mail's settings.</span>
-        ) : (
+          <span><i className="fa fa-check" /> Kanmail is your default email app. To switch back, pick another app in {isMac ? "Mail's settings" : "your system settings"}.</span>
+        ) : (<>
           <button className="btn-soft" onClick={() => {
             trackEvent("SettingsSetDefaultMailApp");
             systemStore.setAsDefaultMailApp();
           }}>
             <i className="fa fa-envelope-o" /> Make Kanmail the default email app
           </button>
-        )}
+          {opensSettings && <div className="ghint">Opens Windows settings, where you pick Kanmail for email links.</div>}
+        </>)}
       </div>
     </>;
   }

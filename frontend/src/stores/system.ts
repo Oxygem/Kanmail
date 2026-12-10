@@ -1,3 +1,4 @@
+import _ from "lodash";
 import { Version } from "../../bindings/github.com/oxygem/kanmail/internal/backend/models.ts";
 import { AppService, DefaultMailAppStatus, SettingsService } from "../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
 import { EventName } from "../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
@@ -98,7 +99,7 @@ class SystemStore extends BaseStore {
     async checkDefaultMailApp(): Promise<void> {
         const status = await AppService.GetDefaultMailAppStatus();
         const current = this.props.defaultMailApp;
-        if (status.supported === current.supported && status.isDefault === current.isDefault) {
+        if (_.isEqual(status, current)) {
             return;
         }
         this.props.defaultMailApp = status;

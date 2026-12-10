@@ -4,7 +4,9 @@ import (
 	"context"
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
+	"runtime"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -41,6 +43,8 @@ type Kanmail struct {
 }
 
 func NewKanmailApp(assets fs.FS, log zerolog.Logger, version int, logFilename string) *Kanmail {
+	util.WaitForRestartingParent()
+
 	cachedKeyring := util.NewCachedKeyring()
 	appService := services.NewAppService(log, version, cachedKeyring)
 	settingsService := services.NewSettingsService(log, logFilename, appService, cachedKeyring)
@@ -57,6 +61,18 @@ func NewKanmailApp(assets fs.FS, log zerolog.Logger, version int, logFilename st
 	var assetsHandler http.Handler
 	if assets != nil {
 		assetsHandler = application.AssetFileServerFS(assets)
+	}
+
+	// macOS already keeps a single instance and hands it clicked links, elsewhere
+	// a second launch (eg a mailto: link) is forwarded to the running app
+	var singleInstance *application.SingleInstanceOptions
+	if runtime.GOOS != "darwin" {
+		singleInstance = &application.SingleInstanceOptions{
+			UniqueID: services.AppID(),
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				appService.OnSecondInstanceLaunch(log.WithContext(context.Background()), data.Args[1:])
+			},
+		}
 	}
 
 	// Now build the wails3 app, wrapped with our AppService
@@ -77,6 +93,7 @@ func NewKanmailApp(assets fs.FS, log zerolog.Logger, version int, logFilename st
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
+		SingleInstance: singleInstance,
 	})
 	app.OnShutdown(func() {
 		watchManager.Stop()
@@ -155,6 +172,8 @@ func (k *Kanmail) Run() error {
 
 	emailsWindow := util.MakeWindow(ctx, k.App, options)
 	k.AppService.SetMainWindow(emailsWindow)
+	k.AppService.OpenLaunchArgs(ctx, os.Args[1:])
+	util.RefreshDefaultMailApp(ctx)
 
 	k.App.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		// Open realtime (IDLE) watches on the displayed columns
