@@ -4,6 +4,7 @@ import { AppService, DefaultMailAppStatus, SettingsService } from "../../binding
 import { EventName } from "../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
 import { Events, System } from "../../wails/runtime.js";
 import { applyThemes } from "../theme.ts";
+import { isWindows } from "../util/platform.ts";
 import { BaseStore } from "./base.tsx";
 
 export interface ISystem {
@@ -107,7 +108,11 @@ class SystemStore extends BaseStore {
     }
 
     async setAsDefaultMailApp(): Promise<void> {
-        await AppService.SetAsDefaultMailApp();
+        await AppService.SetMailtoAppHandler();
+        // Windows only lets the user pick the default, in its own settings
+        if (isWindows) {
+            await AppService.OpenWindowsAppHandlerSettings();
+        }
         await this.checkDefaultMailApp();
     }
 }

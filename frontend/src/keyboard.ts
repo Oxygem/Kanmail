@@ -15,6 +15,7 @@ import tooltipStore from "./stores/tooltip.ts";
 import { trackEvent } from "./util/analytics.ts";
 import { openCommandBar } from "./util/commands.tsx";
 import { ensureInView, isPointInElement } from "./util/element.ts";
+import { isMac } from "./util/platform.ts";
 import {
   getNextColumnThreadComponent,
   getNextThreadComponent,
@@ -110,7 +111,7 @@ export function bindingsEqual(a: Binding, b: Binding): boolean {
   return bindingToString(a) === bindingToString(b);
 }
 
-export const isMac = window.navigator.platform.toUpperCase().includes("MAC");
+export { isMac };
 export const metaKeyLabel = isMac ? "⌘" : "ctrl";
 
 export function bindingToDisplayString(b: Binding): string {

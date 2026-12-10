@@ -36,12 +36,6 @@ func IsDefaultMailApp() bool {
 	return err == nil && progID == mailtoProgID
 }
 
-// Windows doesn't let apps make themselves the default, so this registers
-// Kanmail as an option and opens Settings for the user to pick it
-func DefaultMailAppOpensSettings() bool {
-	return true
-}
-
 func setRegistryStrings(path string, values map[string]string) error {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.SET_VALUE)
 	if err != nil {
@@ -86,11 +80,13 @@ func registerMailApp() error {
 	return nil
 }
 
+// Windows doesn't let apps make themselves the default, so this only registers
+// Kanmail as an option, see OpenDefaultAppsSettings
 func SetDefaultMailApp() error {
-	if err := registerMailApp(); err != nil {
-		return err
-	}
+	return registerMailApp()
+}
 
+func OpenDefaultAppsSettings() error {
 	verb, _ := windows.UTF16PtrFromString("open")
 	link, _ := windows.UTF16PtrFromString(defaultAppsSettingsLink)
 	if err := windows.ShellExecute(0, verb, link, nil, nil, windows.SW_SHOWNORMAL); err != nil {

@@ -70,10 +70,6 @@ func IsDefaultMailApp() bool {
 	return err == nil && strings.TrimSpace(string(out)) == mailtoDesktopID
 }
 
-func DefaultMailAppOpensSettings() bool {
-	return false
-}
-
 func writeMailtoDesktopFile() error {
 	appImage := os.Getenv("APPIMAGE")
 	if appImage == "" {
@@ -119,4 +115,8 @@ func RefreshDefaultMailApp(ctx context.Context) {
 	if err := writeMailtoDesktopFile(); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to refresh mailto desktop file")
 	}
+}
+
+func OpenDefaultAppsSettings() error {
+	return errors.New("default apps settings are only available on Windows")
 }
