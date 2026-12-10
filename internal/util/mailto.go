@@ -19,6 +19,10 @@ var ErrNotMailto = errors.New("not a mailto link")
 
 const mailtoPrefix = "mailto:"
 
+func IsMailto(rawURL string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), mailtoPrefix)
+}
+
 // Parses a mailto: link (RFC 6068) into the fields the send window takes. Note
 // that "+" is a literal plus here rather than a space, so none of this can go
 // through url.ParseQuery - addresses like "foo+tag@bar.com" are common.

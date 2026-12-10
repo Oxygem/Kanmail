@@ -34,6 +34,11 @@ func init() {
 	}
 }
 
+// Unique per profile, so separate profiles can run side by side
+func AppID() string {
+	return appDirName
+}
+
 // The noop profile uses an ephemeral temp dir so nothing persists between runs
 func getAppDirs() (configDir, cacheDir, logsDir string) {
 	if profile == "noop" {

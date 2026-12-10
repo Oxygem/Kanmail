@@ -36,7 +36,10 @@ static OSStatus setDefaultMailApp(void) {
 */
 import "C"
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 func DefaultMailAppSupported() bool {
 	return C.isDefaultMailApp() >= 0
@@ -54,3 +57,9 @@ func SetDefaultMailApp() error {
 	}
 	return nil
 }
+
+func DefaultMailAppOpensSettings() bool {
+	return false
+}
+
+func RefreshDefaultMailApp(ctx context.Context) {}

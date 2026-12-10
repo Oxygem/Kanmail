@@ -30,7 +30,7 @@ export default class Sidebar extends React.Component {
   };
 
   renderDefaultMailAppPrompt() {
-    const { supported, isDefault } = systemStore.props.defaultMailApp;
+    const { supported, isDefault, opensSettings } = systemStore.props.defaultMailApp;
     if (!supported || isDefault || settingsStore.props.system.hideDefaultMailAppPrompt) {
       return null;
     }
@@ -41,7 +41,10 @@ export default class Sidebar extends React.Component {
           <i className="fa fa-times" />
         </a>
         <div className="tt">Make Kanmail your default email app?</div>
-        <div className="ds">Email links will open in Kanmail. You can change this later in settings.</div>
+        <div className="ds">
+          Email links will open in Kanmail.{" "}
+          {opensSettings ? "Pick Kanmail for email links in the settings that open." : "You can change this later in settings."}
+        </div>
         <button onClick={this.handleSetDefaultMailApp}>Make default</button>
       </div>
     );
