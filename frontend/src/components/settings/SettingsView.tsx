@@ -6,7 +6,7 @@ import { AccountSettings, Address, CacheIntegrityResult, CacheStats, EventName, 
 import { Events } from "../../../wails/runtime.js";
 import Avatar from "../../components/Avatar.jsx";
 import ColorPicker from "../../components/ColorPicker.tsx";
-import keyboard, { isMac } from "../../keyboard.ts";
+import keyboard from "../../keyboard.ts";
 import { subscribe } from "../../stores/base.tsx";
 import requestStore, { RuntimeError } from "../../stores/request.ts";
 import settingsStore from "../../stores/settings.ts";
@@ -14,6 +14,7 @@ import systemStore from "../../stores/system.ts";
 import { trackEvent } from "../../util/analytics.ts";
 import { arrayMove } from "../../util/array.ts";
 import { openFeedbackWindow } from "../../util/feedback.ts";
+import { isMac, isWindows } from "../../util/platform.ts";
 import { formatBytes } from "../../util/string.ts";
 import { openLink } from "../../window.ts";
 import AccountForm from "../settings/AccountForm.tsx";
@@ -685,7 +686,7 @@ export default class SettingsView extends React.Component<ISettingsViewProps, IS
   }
 
   renderDefaultMailApp() {
-    const { supported, isDefault, opensSettings } = systemStore.props.defaultMailApp;
+    const { supported, isDefault } = systemStore.props.defaultMailApp;
     if (!supported) {
       return null;
     }
@@ -702,7 +703,7 @@ export default class SettingsView extends React.Component<ISettingsViewProps, IS
           }}>
             <i className="fa fa-envelope-o" /> Make Kanmail the default email app
           </button>
-          {opensSettings && <div className="ghint">Opens Windows settings, where you pick Kanmail for email links.</div>}
+          {isWindows && <div className="ghint">Opens Windows settings, where you pick Kanmail for email links.</div>}
         </>)}
       </div>
     </>;

@@ -38,6 +38,7 @@ import "C"
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -58,8 +59,8 @@ func SetDefaultMailApp() error {
 	return nil
 }
 
-func DefaultMailAppOpensSettings() bool {
-	return false
-}
-
 func RefreshDefaultMailApp(ctx context.Context) {}
+
+func OpenDefaultAppsSettings() error {
+	return errors.New("default apps settings are only available on Windows")
+}

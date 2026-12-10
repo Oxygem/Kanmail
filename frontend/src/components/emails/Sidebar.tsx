@@ -6,6 +6,7 @@ import { subscribe } from "../../stores/base.tsx";
 import settingsStore from "../../stores/settings.ts";
 import systemStore from "../../stores/system.ts";
 import { trackEvent } from "../../util/analytics.ts";
+import { isWindows } from "../../util/platform.ts";
 import Filters from "./Filters.jsx";
 import FooterStatus from "./FooterStatus.tsx";
 
@@ -30,7 +31,7 @@ export default class Sidebar extends React.Component {
   };
 
   renderDefaultMailAppPrompt() {
-    const { supported, isDefault, opensSettings } = systemStore.props.defaultMailApp;
+    const { supported, isDefault } = systemStore.props.defaultMailApp;
     if (!supported || isDefault || settingsStore.props.system.hideDefaultMailAppPrompt) {
       return null;
     }
@@ -43,7 +44,7 @@ export default class Sidebar extends React.Component {
         <div className="tt">Make Kanmail your default email app?</div>
         <div className="ds">
           Email links will open in Kanmail.{" "}
-          {opensSettings ? "Pick Kanmail for email links in the settings that open." : "You can change this later in settings."}
+          {isWindows ? "Pick Kanmail for email links in the settings that open." : "You can change this later in settings."}
         </div>
         <button onClick={this.handleSetDefaultMailApp}>Make default</button>
       </div>

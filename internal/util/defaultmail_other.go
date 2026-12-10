@@ -19,8 +19,8 @@ func SetDefaultMailApp() error {
 	return errors.New("setting the default mail app is not supported on this platform")
 }
 
-func DefaultMailAppOpensSettings() bool {
-	return false
-}
-
 func RefreshDefaultMailApp(ctx context.Context) {}
+
+func OpenDefaultAppsSettings() error {
+	return errors.New("default apps settings are only available on Windows")
+}

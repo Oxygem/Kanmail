@@ -252,24 +252,25 @@ func (a *AppService) OpenMailto(ctx context.Context, rawURL string) error {
 }
 
 type DefaultMailAppStatus struct {
-	Supported     bool `json:"supported"`
-	IsDefault     bool `json:"isDefault"`
-	OpensSettings bool `json:"opensSettings"`
+	Supported bool `json:"supported"`
+	IsDefault bool `json:"isDefault"`
 }
 
 func (a *AppService) GetDefaultMailAppStatus() DefaultMailAppStatus {
 	if !util.DefaultMailAppSupported() {
 		return DefaultMailAppStatus{}
 	}
-	return DefaultMailAppStatus{
-		Supported:     true,
-		IsDefault:     util.IsDefaultMailApp(),
-		OpensSettings: util.DefaultMailAppOpensSettings(),
-	}
+	return DefaultMailAppStatus{Supported: true, IsDefault: util.IsDefaultMailApp()}
 }
 
-func (a *AppService) SetAsDefaultMailApp() error {
+// On Windows this only registers Kanmail as a mail app, the user then picks it
+// in the settings opened by OpenWindowsAppHandlerSettings
+func (a *AppService) SetMailtoAppHandler() error {
 	return util.SetDefaultMailApp()
+}
+
+func (a *AppService) OpenWindowsAppHandlerSettings() error {
+	return util.OpenDefaultAppsSettings()
 }
 
 // Windows and Linux pass a clicked mailto: link as a launch argument. Wails only
