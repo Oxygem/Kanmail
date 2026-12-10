@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"runtime"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -63,18 +62,6 @@ func NewKanmailApp(assets fs.FS, log zerolog.Logger, version int, logFilename st
 		assetsHandler = application.AssetFileServerFS(assets)
 	}
 
-	// macOS already keeps a single instance and hands it clicked links, elsewhere
-	// a second launch (eg a mailto: link) is forwarded to the running app
-	var singleInstance *application.SingleInstanceOptions
-	if runtime.GOOS != "darwin" {
-		singleInstance = &application.SingleInstanceOptions{
-			UniqueID: services.AppID(),
-			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
-				appService.OnSecondInstanceLaunch(log.WithContext(context.Background()), data.Args[1:])
-			},
-		}
-	}
-
 	// Now build the wails3 app, wrapped with our AppService
 	app := application.New(application.Options{
 		Name:        appName,
@@ -93,7 +80,13 @@ func NewKanmailApp(assets fs.FS, log zerolog.Logger, version int, logFilename st
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
-		SingleInstance: singleInstance,
+		// A second launch (eg a mailto: link) is handed to the running app
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: services.AppID(),
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				appService.OnSecondInstanceLaunch(log.WithContext(context.Background()), data.Args[1:])
+			},
+		},
 	})
 	app.OnShutdown(func() {
 		watchManager.Stop()
