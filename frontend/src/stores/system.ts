@@ -1,8 +1,10 @@
+import _ from "lodash";
 import { Version } from "../../bindings/github.com/oxygem/kanmail/internal/backend/models.ts";
-import { AppService, SettingsService } from "../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
+import { AppService, DefaultMailAppStatus, SettingsService } from "../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
 import { EventName } from "../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
 import { Events, System } from "../../wails/runtime.js";
 import { applyThemes } from "../theme.ts";
+import { isWindows } from "../util/platform.ts";
 import { BaseStore } from "./base.tsx";
 
 export interface ISystem {
@@ -13,6 +15,7 @@ export interface ISystem {
     isLicensed: boolean;
     hasUpdate: boolean;
     update?: Version;
+    defaultMailApp: DefaultMailAppStatus;
 }
 
 class SystemStore extends BaseStore {
@@ -27,6 +30,7 @@ class SystemStore extends BaseStore {
             isDebug: false,
             isLicensed: false,
             hasUpdate: false,
+            defaultMailApp: new DefaultMailAppStatus(),
         };
     }
 
@@ -92,6 +96,25 @@ class SystemStore extends BaseStore {
         this.props.hasUpdate = hasUpdate;
         this.triggerUpdate(["update", "hasUpdate"]);
     }
+
+    async checkDefaultMailApp(): Promise<void> {
+        const status = await AppService.GetDefaultMailAppStatus();
+        const current = this.props.defaultMailApp;
+        if (_.isEqual(status, current)) {
+            return;
+        }
+        this.props.defaultMailApp = status;
+        this.triggerUpdate(["defaultMailApp"]);
+    }
+
+    async setAsDefaultMailApp(): Promise<void> {
+        await AppService.SetMailtoAppHandler();
+        // Windows only lets the user pick the default, in its own settings
+        if (isWindows) {
+            await AppService.OpenWindowsAppHandlerSettings();
+        }
+        await this.checkDefaultMailApp();
+    }
 }
 
 const systemStore = new SystemStore();
@@ -99,6 +122,13 @@ const systemStore = new SystemStore();
 // @ts-ignore
 window.systemStore = systemStore;
 export default systemStore;
+
+// macOS asks the user to confirm a default app change, so recheck once they're back
+window.addEventListener("focus", () => {
+    if (systemStore.props.defaultMailApp.supported) {
+        systemStore.checkDefaultMailApp();
+    }
+});
 
 Events.On(EventName.LicenseChangedEvent, (ev) => {
     console.debug("[systemStore] Received license changed event", ev);

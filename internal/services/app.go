@@ -251,6 +251,63 @@ func (a *AppService) OpenMailto(ctx context.Context, rawURL string) error {
 	return nil
 }
 
+type DefaultMailAppStatus struct {
+	Supported bool `json:"supported"`
+	IsDefault bool `json:"isDefault"`
+}
+
+func (a *AppService) GetDefaultMailAppStatus() DefaultMailAppStatus {
+	if !util.DefaultMailAppSupported() {
+		return DefaultMailAppStatus{}
+	}
+	return DefaultMailAppStatus{Supported: true, IsDefault: util.IsDefaultMailApp()}
+}
+
+// On Windows this only registers Kanmail as a mail app, the user then picks it
+// in the settings opened by OpenWindowsAppHandlerSettings
+func (a *AppService) SetMailtoAppHandler() error {
+	return util.SetDefaultMailApp()
+}
+
+func (a *AppService) OpenWindowsAppHandlerSettings() error {
+	return util.OpenDefaultAppsSettings()
+}
+
+// Windows and Linux pass a clicked mailto: link as a launch argument. Wails only
+// treats arguments containing "://" as URLs, so mailto: links are picked up here.
+func (a *AppService) OpenLaunchArgs(ctx context.Context, args []string) bool {
+	opened := false
+	for _, arg := range args {
+		if !util.IsMailto(arg) {
+			continue
+		}
+		if err := a.OpenMailto(ctx, arg); err != nil {
+			a.log.Err(err).Str("url", arg).Msg("Failed to open launch mailto link")
+			continue
+		}
+		opened = true
+	}
+	return opened
+}
+
+func (a *AppService) OnSecondInstanceLaunch(ctx context.Context, args []string) {
+	if a.OpenLaunchArgs(ctx, args) {
+		return
+	}
+
+	a.lock.Lock()
+	window := a.mainWindow
+	a.lock.Unlock()
+	if window == nil {
+		return
+	}
+	if window.IsMinimised() {
+		window.UnMinimise()
+	}
+	window.Show()
+	window.Focus()
+}
+
 func (a *AppService) GetSendWindowPayload(ctx context.Context, token string) (*OpenSendWindowOptions, error) {
 	a.sendWindowPayloadsLock.Lock()
 	defer a.sendWindowPayloadsLock.Unlock()
@@ -733,6 +790,7 @@ func (a *AppService) RestartApp() {
 		// Windows has no exec syscall to replace the process, so just start a new Kanmail exe and
 		// then exit this one.
 		cmd := exec.Command(bin, os.Args[1:]...)
+		cmd.Env = append(os.Environ(), util.RestartingParentPIDEnv+"="+strconv.Itoa(os.Getpid()))
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr

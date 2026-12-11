@@ -14,6 +14,7 @@ import systemStore from "../../stores/system.ts";
 import { trackEvent } from "../../util/analytics.ts";
 import { arrayMove } from "../../util/array.ts";
 import { openFeedbackWindow } from "../../util/feedback.ts";
+import { isMac, isWindows } from "../../util/platform.ts";
 import { formatBytes } from "../../util/string.ts";
 import { openLink } from "../../window.ts";
 import AccountForm from "../settings/AccountForm.tsx";
@@ -266,6 +267,7 @@ export default class SettingsView extends React.Component<ISettingsViewProps, IS
     });
 
     setTimeout(() => this.loadCacheStats());
+    systemStore.checkDefaultMailApp();
   }
 
   loadCacheStats = async () => {
@@ -683,6 +685,30 @@ export default class SettingsView extends React.Component<ISettingsViewProps, IS
     </>;
   }
 
+  renderDefaultMailApp() {
+    const { supported, isDefault } = systemStore.props.defaultMailApp;
+    if (!supported) {
+      return null;
+    }
+
+    return <>
+      <h3 className="sub sp">Default email app</h3>
+      <div className="default-mail-app">
+        {isDefault ? (
+          <span><i className="fa fa-check" /> Kanmail is your default email app. To switch back, pick another app in {isMac ? "Mail's settings" : "your system settings"}.</span>
+        ) : (<>
+          <button className="btn-soft" onClick={() => {
+            trackEvent("SettingsSetDefaultMailApp");
+            systemStore.setAsDefaultMailApp();
+          }}>
+            <i className="fa fa-envelope-o" /> Make Kanmail the default email app
+          </button>
+          {isWindows && <div className="ghint">Opens Windows settings, where you pick Kanmail for email links.</div>}
+        </>)}
+      </div>
+    </>;
+  }
+
   renderSystemSettings() {
     const { cacheStats } = this.state;
     const cacheStat = (k: string, v: React.ReactNode) => (
@@ -698,6 +724,8 @@ export default class SettingsView extends React.Component<ISettingsViewProps, IS
     const body = <>
       <h3 className="sub">Privacy</h3>
       {this.renderPrivacyToggles()}
+
+      {this.renderDefaultMailApp()}
 
       <h3 className="sub sp">Sync</h3>
       <div className="sync-grid">

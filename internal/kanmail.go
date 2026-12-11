@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
 	"sync"
 
@@ -41,6 +42,8 @@ type Kanmail struct {
 }
 
 func NewKanmailApp(assets fs.FS, log zerolog.Logger, version int, logFilename string) *Kanmail {
+	util.WaitForRestartingParent()
+
 	cachedKeyring := util.NewCachedKeyring()
 	appService := services.NewAppService(log, version, cachedKeyring)
 	settingsService := services.NewSettingsService(log, logFilename, appService, cachedKeyring)
@@ -76,6 +79,13 @@ func NewKanmailApp(assets fs.FS, log zerolog.Logger, version int, logFilename st
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+		// A second launch (eg a mailto: link) is handed to the running app
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: services.AppID(),
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				appService.OnSecondInstanceLaunch(log.WithContext(context.Background()), data.Args[1:])
+			},
 		},
 	})
 	app.OnShutdown(func() {
@@ -155,6 +165,8 @@ func (k *Kanmail) Run() error {
 
 	emailsWindow := util.MakeWindow(ctx, k.App, options)
 	k.AppService.SetMainWindow(emailsWindow)
+	k.AppService.OpenLaunchArgs(ctx, os.Args[1:])
+	util.RefreshDefaultMailApp(ctx)
 
 	k.App.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		// Open realtime (IDLE) watches on the displayed columns
