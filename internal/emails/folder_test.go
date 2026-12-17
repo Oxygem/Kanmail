@@ -396,3 +396,91 @@ func TestFetchEmailMissingFolderHasNoPlaceholder(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Nil(t, email)
 }
+
+func TestSyncRemovesUnpaginatedUIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		removeVisible bool
+		addNew        bool
+	}{
+		{name: "older mail only"},
+		{name: "visible and older mail", removeVisible: true},
+		{name: "unchanged server count", addNew: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account, _, ctx := newTestAccount(t)
+			for i := range 8 {
+				appendFakeMessageWithID(t, t.Name(), "inbox", fmt.Sprintf("<%d@example.org>", i))
+			}
+			folder := account.GetFolder("inbox")
+			first, err := folder.PaginateEmails(ctx, PaginateOptions{BatchSize: 2})
+			require.NoError(t, err)
+			require.Equal(t, 8, first.Meta.Count)
+			uids := folder.uids.All()
+
+			// Remove the entire next page before Kanmail asks for it.
+			deleted := imap.UIDSetNum(uids[2], uids[3])
+			if tc.removeVisible {
+				deleted.AddNum(uids[0])
+			}
+			expungeFakeMessages(t, deleted)
+			if tc.addNew {
+				appendFakeMessageWithID(t, t.Name(), "inbox", "<new1@example.org>")
+				appendFakeMessageWithID(t, t.Name(), "inbox", "<new2@example.org>")
+			}
+
+			resp, err := folder.SyncEmails(ctx)
+			require.NoError(t, err)
+			want := int(fakeFolderMessages(t, t.Name(), "inbox"))
+			require.Equal(t, want, resp.Meta.Count)
+			if tc.removeVisible {
+				assert.Equal(t, []imap.UID{uids[0]}, resp.DeletedUIDs)
+			} else {
+				assert.Empty(t, resp.DeletedUIDs)
+			}
+			if tc.addNew {
+				assert.Len(t, resp.Emails, 2)
+			} else {
+				assert.Empty(t, resp.Emails)
+			}
+			next, err := folder.PaginateEmails(ctx, PaginateOptions{BatchSize: 2})
+			require.NoError(t, err)
+			require.Len(t, next.Emails, 2)
+			assert.ElementsMatch(t, uids[4:6], []imap.UID{next.Emails[0].UID, next.Emails[1].UID})
+
+			reloaded, err := folder.PaginateEmails(ctx, PaginateOptions{Reset: true, BatchSize: 2})
+			require.NoError(t, err)
+			assert.Equal(t, want, reloaded.Meta.Count)
+		})
+	}
+}
+
+func TestSyncFolderShrinksBelowUIDPaginationThreshold(t *testing.T) {
+	account, _, ctx := newTestAccount(t)
+	for range uidSearchPaginateThreshold + 2 {
+		appendFakeMessage(t, t.Name(), "inbox")
+	}
+	folder := account.GetFolder("inbox")
+	loaded := paginateUIDs(t, folder, ctx)
+	require.NotZero(t, folder.uidsStartAt)
+
+	expungeFakeMessages(t, imap.UIDSetNum(loaded[:3]...))
+	resp, err := folder.SyncEmails(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, resp.Emails)
+	assert.ElementsMatch(t, loaded[:3], resp.DeletedUIDs)
+	assert.Equal(t, uidSearchPaginateThreshold-1, resp.Meta.Count)
+	assert.Zero(t, folder.uidsStartAt)
+	assert.False(t, resp.Meta.Exhausted)
+}
+
+func expungeFakeMessages(t *testing.T, uids imap.UIDSet) {
+	t.Helper()
+	other := imapinterface.NewFakeIMAPClient(t.Name())
+	_, err := other.Select("inbox", nil).Wait()
+	require.NoError(t, err)
+	_, err = other.Store(uids, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Collect()
+	require.NoError(t, err)
+	_, err = other.Expunge().Collect()
+	require.NoError(t, err)
+}

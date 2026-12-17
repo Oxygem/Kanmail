@@ -266,9 +266,10 @@ class MainEmails extends BaseEmails {
     ).then(data => {
       data = data!; // TODO
 
+      const prevMeta = this.getMetaForAccountFolder(accountID, folderName);
       this.setMetaForAccountFolder(accountID, folderName, data.meta);
 
-      let changed = false;
+      let changed = prevMeta?.count !== data.meta.count;
 
       if (data.readUids.length > 0) {
         this.setEmailsReadByUid(accountID, folderName, data.readUids);
@@ -371,6 +372,7 @@ class MainEmails extends BaseEmails {
       const prevMeta = this.getMetaForAccountFolder(accountID, folderName);
       const metaChanged =
         !prevMeta ||
+        prevMeta.count !== data.meta.count ||
         prevMeta.exhausted !== data.meta.exhausted ||
         prevMeta.lastSentDate !== data.meta.lastSentDate;
 
