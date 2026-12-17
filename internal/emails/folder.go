@@ -778,13 +778,14 @@ func (f *Folder) SyncEmails(ctx context.Context) (*SyncResp, error) {
 			return nil
 		}
 
-		// Using lastSentUID in our search here, meaning as we paginate the folder each subsequent
-		// sync will search a larger range. We do this so we can detect when emails have been
-		// removed that we've passed to the frontend. Because the people rarely scroll far back
-		// through folders this penalty is a non-issue.
+		// Older UIDs also contribute to the count and future pages. Reconcile
+		// them even when incoming mail balances deletions and EXISTS is unchanged.
+		start := f.lastSentUID
+		if selectData.NumMessages <= uidSearchPaginateThreshold {
+			start = 1
+		}
 		uidSearchSet := imap.UIDSet{}
-		uidSearchSet.AddRange(f.lastSentUID, 0) // last seen -> *
-
+		uidSearchSet.AddRange(start, 0)
 		data, err := conn.UIDSearch(&imap.SearchCriteria{
 			UID: []imap.UIDSet{uidSearchSet},
 		}, nil).Wait()
@@ -811,7 +812,11 @@ func (f *Folder) SyncEmails(ctx context.Context) (*SyncResp, error) {
 			return nil
 		}
 
-		added, removed, unchanged := f.uids.UpdateFrom(ctx, f.lastSentUID, NewUIDList(newUIDs...))
+		completed := start == 1 && f.uidsStartAt != 0
+		if completed {
+			f.uidsStartAt = 0
+		}
+		added, removed, unchanged := f.uids.UpdateFrom(ctx, start, NewUIDList(newUIDs...))
 		resp.Meta = f.paginateMeta()
 
 		log.Info().
@@ -823,8 +828,10 @@ func (f *Folder) SyncEmails(ctx context.Context) (*SyncResp, error) {
 			Uint32("last_sent", uint32(f.lastSentUID)).
 			Msg("Updated UID set")
 
-		if len(added) > 0 || len(removed) > 0 {
-			emails, err := f.getOrFetchEmails(ctx, added, connFunc(conn))
+		// Keep header and flag fetches scoped to the pages the client has loaded.
+		unloaded := func(uid imap.UID) bool { return uid < f.lastSentUID }
+		if completed || len(added) > 0 || len(removed) > 0 {
+			emails, err := f.getOrFetchEmails(ctx, slices.DeleteFunc(added, unloaded), connFunc(conn))
 			if err != nil {
 				return fmt.Errorf("failed to fetch new emails: %w", err)
 			} else if err := f.storeUIDs(ctx); err != nil {
@@ -832,7 +839,6 @@ func (f *Folder) SyncEmails(ctx context.Context) (*SyncResp, error) {
 			} else {
 				log.Debug().Int("uids", f.uids.Length()).Msg("Stored updated UID list")
 				resp.Emails = emails
-				resp.DeletedUIDs = removed
 			}
 
 			// Drop removed from the cache
@@ -841,10 +847,11 @@ func (f *Folder) SyncEmails(ctx context.Context) (*SyncResp, error) {
 					return fmt.Errorf("failed to delete email: %w", err)
 				}
 			}
+			resp.DeletedUIDs = slices.DeleteFunc(removed, unloaded)
 		}
 
 		// Now update flags for unchanged emails
-		flags, err := f.fetchEmailFlagsWithConnection(ctx, conn, unchanged)
+		flags, err := f.fetchEmailFlagsWithConnection(ctx, conn, slices.DeleteFunc(unchanged, unloaded))
 		if err != nil {
 			return fmt.Errorf("failed to fetch email flags: %w", err)
 		}
