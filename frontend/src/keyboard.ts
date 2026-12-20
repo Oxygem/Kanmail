@@ -9,18 +9,22 @@ import commandStore from "./stores/command.ts";
 import type { Thread } from "./stores/emails/base.ts";
 import requestStore from "./stores/request.ts";
 import searchStore from "./stores/search.ts";
+import selectionStore from "./stores/selection.ts";
 import settingsStore from "./stores/settings.ts";
 import threadStore from "./stores/thread.ts";
 import tooltipStore from "./stores/tooltip.ts";
 import { trackEvent } from "./util/analytics.ts";
-import { openCommandBar } from "./util/commands.tsx";
+import { buildMoveSelectionPage, openCommandBar } from "./util/commands.tsx";
 import { ensureInView, isPointInElement } from "./util/element.ts";
 import { isMac } from "./util/platform.ts";
+import { capitalizeFirstLetter } from "./util/string.ts";
 import {
+  getMoveDataFromThreadComponent,
   getNextColumnThreadComponent,
   getNextThreadComponent,
   getPreviousColumnThreadComponent,
   getPreviousThreadComponent,
+  moveOrCopyThread,
 } from "./util/threads.ts";
 import { clampZoom, ZOOM_STEP } from "./zoom.ts";
 
@@ -59,7 +63,7 @@ export interface ThreadComponent {
   setMoveSent?: () => void;
   setMoved?: () => void;
 
-  handleClick: () => void;
+  handleClick: (ev?: { shiftKey?: boolean }) => void;
   handleClickStar: (ev: any) => void;
   handleClickMove: (ev: any) => void;
   handleClickArchive: (ev: any) => void;
@@ -303,6 +307,7 @@ class Keyboard {
   selectThread = (
     thread: ThreadComponent | null | undefined,
     scrollToBlockOption: ScrollLogicalPosition | false,
+    followWithReader = true,
   ): boolean => {
     if (!thread) return false;
 
@@ -315,12 +320,40 @@ class Keyboard {
       });
     }
 
-    if (threadStore.isOpen) {
+    if (followWithReader && threadStore.isOpen) {
       thread.handleClick();
     }
 
     return true;
   };
+
+  // Stepping back onto an already selected thread shrinks the selection,
+  // otherwise both the current and target threads join it
+  private extendSelection = (
+    target: ThreadComponent | undefined,
+    scrollToBlockOption: ScrollLogicalPosition,
+  ): boolean => {
+    const component = this.currentComponent;
+    if (!component || !target) return false;
+
+    if (selectionStore.has(component) && selectionStore.has(target)) {
+      selectionStore.remove(component);
+    } else {
+      selectionStore.add(component);
+      selectionStore.add(target);
+    }
+
+    return this.selectThread(target, scrollToBlockOption, false);
+  };
+
+  extendSelectionToNextThread = () =>
+    this.extendSelection(getNextThreadComponent(this.currentComponent), "end");
+
+  extendSelectionToPreviousThread = () =>
+    this.extendSelection(
+      getPreviousThreadComponent(this.currentComponent),
+      "start",
+    );
 
   // Enter keyboard mode from cold by focusing the first visible thread.
   selectFirstThread = () =>
@@ -357,6 +390,54 @@ class Keyboard {
     component.setIsMoving(targetFolder);
   };
 
+  // The selected threads when acting on one of them, otherwise the current one
+  getActionTargets = (): ThreadComponent[] => {
+    const component = this.currentComponent;
+    if (!component) {
+      return [];
+    }
+    if (selectionStore.has(component)) {
+      const selected = selectionStore.getComponents();
+      if (selected.length > 1) {
+        return selected;
+      }
+    }
+    return [component];
+  };
+
+  private actOnSelection = (
+    name: string,
+    ev: any,
+    action: (component: ThreadComponent) => void,
+  ) => {
+    const targets = selectionStore.getComponents();
+    requestStore.batchUndoables(`${name} ${targets.length} threads`, () =>
+      _.each(targets, action),
+    );
+    selectionStore.clear();
+    selectAfterThreadAction(ev);
+  };
+
+  moveSelection = (targetFolder: string) => {
+    const targets = _.filter(
+      selectionStore.getComponents(),
+      (component) => component.props.columnId !== targetFolder,
+    );
+    requestStore.batchUndoables(
+      `Move ${targets.length} threads to ${capitalizeFirstLetter(targetFolder)}`,
+      () =>
+        _.each(targets, (component) =>
+          moveOrCopyThread(getMoveDataFromThreadComponent(component), targetFolder),
+        ),
+    );
+    selectionStore.clear();
+    if (this.currentComponent?.isBusy()) {
+      this.selectNextThread() ||
+        this.selectPreviousThread() ||
+        threadStore.close();
+    }
+  };
+
   /* Click-handler helpers — used by the per-thread action icons. These
      operate on currentComponent (set by hover) so the icon click acts on
      the row the user actually pointed at. */
@@ -365,6 +446,10 @@ class Keyboard {
   // and React onClick handlers; the body only uses shiftKey/stopPropagation
   // which both shapes support.
   archiveCurrentThread = (ev: any) => {
+    if (this.getActionTargets().length > 1) {
+      this.actOnSelection("Archive", ev, (c) => c.handleClickArchive(ev));
+      return;
+    }
     const component = this.currentComponent;
     if (!component) return;
     selectAfterThreadAction(ev);
@@ -372,6 +457,10 @@ class Keyboard {
   };
 
   trashCurrentThread = (ev: any) => {
+    if (this.getActionTargets().length > 1) {
+      this.actOnSelection("Trash", ev, (c) => c.handleClickTrash(ev));
+      return;
+    }
     const component = this.currentComponent;
     if (!component) return;
     selectAfterThreadAction(ev);
@@ -379,10 +468,27 @@ class Keyboard {
   };
 
   starCurrentThread = (ev: any) => {
+    const targets = this.getActionTargets();
+    if (targets.length > 1) {
+      ev.stopPropagation();
+      const star = _.some(targets, (c) => !c.isStarred());
+      _.each(targets, (c) => {
+        if (c.isStarred() !== star) {
+          c.handleClickStar(ev);
+        }
+      });
+      return;
+    }
     this.currentComponent?.handleClickStar(ev);
   };
 
   startMoveCurrentThread = (ev: any) => {
+    const targets = this.getActionTargets();
+    if (targets.length > 1) {
+      ev.stopPropagation();
+      commandStore.open(buildMoveSelectionPage(targets));
+      return;
+    }
     this.currentComponent?.handleClickMove(ev);
   };
 
@@ -444,7 +550,7 @@ function selectAfterThreadAction(ev: { shiftKey: boolean }) {
 // steps back through its own levels ahead of this, see Search.tsx.
 keyboard.register({
   id: "modal.close",
-  description: "Close open modal, search, or thread",
+  description: "Close open modal, search, or thread, or clear selection",
   scope: "always",
   defaults: [{ key: "Escape" }],
   handler: () => {
@@ -454,6 +560,10 @@ keyboard.register({
     }
     if (commandStore.props.open) {
       commandStore.pop();
+      return;
+    }
+    if (!keyboard.isSuspended() && selectionStore.size > 0) {
+      selectionStore.clear();
       return;
     }
     if (!keyboard.isSuspended() && threadStore.isOpen) {
@@ -683,6 +793,22 @@ keyboard.register({
   scope: "thread",
   defaults: [{ key: "ArrowDown" }],
   handler: () => keyboard.selectNextThread(),
+});
+
+keyboard.register({
+  id: "nav.extendSelectionUp",
+  description: "Extend selection to previous thread",
+  scope: "thread",
+  defaults: [{ key: "ArrowUp", shift: true }],
+  handler: () => keyboard.extendSelectionToPreviousThread(),
+});
+
+keyboard.register({
+  id: "nav.extendSelectionDown",
+  description: "Extend selection to next thread",
+  scope: "thread",
+  defaults: [{ key: "ArrowDown", shift: true }],
+  handler: () => keyboard.extendSelectionToNextThread(),
 });
 
 keyboard.register({

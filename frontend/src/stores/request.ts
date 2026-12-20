@@ -40,6 +40,7 @@ class RequestStore extends BaseStore {
 
   props: IRequestStoreProps;
   counter: number = 0;
+  private undoableBatch: { callback: () => void; onUndo: () => void }[] | null = null;
 
   constructor() {
     super();
@@ -220,7 +221,33 @@ class RequestStore extends BaseStore {
     }
   }
 
+  // Collect the undoables added by fn into a single request, undone together
+  batchUndoables = (name: string, fn: () => void) => {
+    const batch: { callback: () => void; onUndo: () => void }[] = [];
+    this.undoableBatch = batch;
+    try {
+      fn();
+    } finally {
+      this.undoableBatch = null;
+    }
+
+    if (batch.length === 0) {
+      return;
+    }
+
+    this.addUndoable(
+      name,
+      () => _.each(batch, ({ callback }) => callback()),
+      () => _.each(batch, ({ onUndo }) => onUndo()),
+    );
+  };
+
   addUndoable = (name: string, callback: () => void, onUndo: () => void) => {
+    if (this.undoableBatch) {
+      this.undoableBatch.push({ callback, onUndo });
+      return;
+    }
+
     const id = this.counter;
     this.counter++;
 

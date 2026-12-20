@@ -463,8 +463,10 @@ section#columns {
     // and below it (its own, and the following row's top divider).
     &.hover::after,
     &.open::after,
+    &.selected::after,
     &.hover + div.email::after,
-    &.open + div.email::after {
+    &.open + div.email::after,
+    &.selected + div.email::after {
       display: none;
     }
 
@@ -494,6 +496,30 @@ section#columns {
           linear-gradient(100deg, rgba(227, 25, 110, 0.1), rgba(240, 140, 29, 0.07))
         );
       }
+    }
+
+    // Shift-click multi-selection: the open tint plus a brand outline, so it
+    // reads as selected even over a per-sender colour
+    &.selected::before {
+      background: var(
+        --thread-bg,
+        linear-gradient(100deg, rgba(227, 25, 110, 0.1), rgba(240, 140, 29, 0.07))
+      );
+      border: 1.5px solid color-mix(in srgb, var(--brand-pink) 55%, transparent);
+    }
+
+    // Adjacent selected threads join into one outlined block, dropping the
+    // shared edges and their corner rounding
+    &.selected:has(+ div.email.selected)::before {
+      border-bottom-width: 0;
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+
+    &.selected + div.email.selected::before {
+      border-top-width: 0;
+      border-top-left-radius: 0;
+      border-top-right-radius: 0;
     }
 
     // The app-generated welcome thread: an always-on soft brand tint on the

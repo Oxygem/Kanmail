@@ -1,8 +1,10 @@
 import React from "react";
 
 import { Thread } from "../stores/emails/base.ts";
+import requestStore from "../stores/request.ts";
+import selectionStore from "../stores/selection.ts";
 import settingsStore from "../stores/settings.ts";
-import { formatAddress } from "./string.js";
+import { capitalizeFirstLetter, formatAddress } from "./string.js";
 
 /*
     Threads are only ever dragged within a single window, so the payload - which
@@ -21,7 +23,7 @@ export interface ThreadDragItem {
 // keeps threads from being dropped into text inputs as plain text.
 const THREAD_MIME_TYPE = "application/x-kanmail-thread";
 
-let currentItem: ThreadDragItem | null = null;
+let currentItems: ThreadDragItem[] = [];
 
 // Where the cursor sits within the drag image - just inside the leading edge,
 // vertically centred, so the chip hangs off the pointer
@@ -36,7 +38,8 @@ const DRAG_IMAGE_GRAB_X = 16;
     document and painted - it's positioned offscreen rather than hidden, and
     removed once the snapshot has been taken.
 */
-function setThreadDragImage(ev: React.DragEvent, item: ThreadDragItem) {
+function setThreadDragImage(ev: React.DragEvent, items: ThreadDragItem[]) {
+  const item = items[0];
   const latestEmail = item.thread[0];
 
   const element = document.createElement("div");
@@ -55,9 +58,14 @@ function setThreadDragImage(ev: React.DragEvent, item: ThreadDragItem) {
   subject.className = "subject";
   subject.textContent = latestEmail.subject;
 
-  element.append(dot, sender, subject);
+  if (items.length > 1) {
+    sender.textContent = `${items.length} threads`;
+    element.append(dot, sender);
+  } else {
+    element.append(dot, sender, subject);
+  }
 
-  if (item.thread.length > 1) {
+  if (items.length === 1 && item.thread.length > 1) {
     const count = document.createElement("span");
     count.className = "count";
     count.textContent = `${item.thread.length}`;
@@ -76,15 +84,15 @@ function setThreadDragImage(ev: React.DragEvent, item: ThreadDragItem) {
   requestAnimationFrame(() => element.remove());
 }
 
-export function startThreadDrag(ev: React.DragEvent, item: ThreadDragItem) {
-  currentItem = item;
+export function startThreadDrag(ev: React.DragEvent, items: ThreadDragItem[]) {
+  currentItems = items;
   ev.dataTransfer.effectAllowed = "move";
-  ev.dataTransfer.setData(THREAD_MIME_TYPE, item.oldColumn);
-  setThreadDragImage(ev, item);
+  ev.dataTransfer.setData(THREAD_MIME_TYPE, items[0].oldColumn);
+  setThreadDragImage(ev, items);
 }
 
 export function endThreadDrag() {
-  currentItem = null;
+  currentItems = [];
 }
 
 window.addEventListener("dragend", endThreadDrag);
@@ -103,12 +111,13 @@ export function createThreadDropTarget(
   // dropping the highlight as soon as the cursor crosses a thread
   let depth = 0;
 
-  const getDroppableItem = (ev: React.DragEvent) => {
+  const getDroppableItems = (ev: React.DragEvent) => {
     if (!ev.dataTransfer.types.includes(THREAD_MIME_TYPE)) {
       return;
     }
-    if (currentItem && currentItem.oldColumn !== getFolderName()) {
-      return currentItem;
+    const items = currentItems.filter((item) => item.oldColumn !== getFolderName());
+    if (items.length > 0) {
+      return items;
     }
   };
 
@@ -119,7 +128,7 @@ export function createThreadDropTarget(
 
   return {
     onDragEnter: (ev: React.DragEvent) => {
-      if (!getDroppableItem(ev)) {
+      if (!getDroppableItems(ev)) {
         return;
       }
       ev.preventDefault();
@@ -127,7 +136,7 @@ export function createThreadDropTarget(
       ev.currentTarget.classList.add("hover");
     },
     onDragOver: (ev: React.DragEvent) => {
-      if (!getDroppableItem(ev)) {
+      if (!getDroppableItems(ev)) {
         return;
       }
       // Without accepting the drag here the browser never fires onDrop
@@ -141,14 +150,24 @@ export function createThreadDropTarget(
       }
     },
     onDrop: (ev: React.DragEvent) => {
-      const item = getDroppableItem(ev);
+      const items = getDroppableItems(ev);
       clearHover(ev.currentTarget);
-      if (!item) {
+      if (!items) {
         return;
       }
       ev.preventDefault();
       endThreadDrag();
-      onDrop(item, getFolderName());
+
+      const folderName = getFolderName();
+      if (items.length === 1) {
+        onDrop(items[0], folderName);
+      } else {
+        requestStore.batchUndoables(
+          `Move ${items.length} threads to ${capitalizeFirstLetter(folderName)}`,
+          () => items.forEach((item) => onDrop(item, folderName)),
+        );
+      }
+      selectionStore.clear();
     },
   };
 }

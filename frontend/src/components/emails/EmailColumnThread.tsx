@@ -10,6 +10,7 @@ import commandStore from "../../stores/command.ts";
 import { IEmail, Thread } from "../../stores/emails/base.ts";
 import mainEmailStore from "../../stores/emails/main.ts";
 import requestStore from "../../stores/request.ts";
+import selectionStore from "../../stores/selection.ts";
 import settingsStore from "../../stores/settings.ts";
 import threadStore from "../../stores/thread.ts";
 import { trackEvent } from "../../util/analytics.ts";
@@ -63,6 +64,7 @@ interface EmailColumnThreadState {
 
   open?: boolean;
   hover?: boolean;
+  selected?: boolean;
   error?: boolean;
 
   archiving?: boolean;
@@ -98,7 +100,12 @@ export default class EmailColumnThread extends React.Component<
       archived: archived,
       deleted: deleted,
       locked: isIncoming || false,
+      selected: selectionStore.has(this),
     };
+  }
+
+  componentDidMount() {
+    selectionStore.replace(this);
   }
 
   componentDidUpdate(prevProps) {
@@ -172,6 +179,10 @@ export default class EmailColumnThread extends React.Component<
     this.setState({
       hover: state,
     });
+  };
+
+  setSelected = (selected: boolean) => {
+    this.setState({ selected });
   };
 
   setIsMoving = () => {
@@ -299,13 +310,21 @@ export default class EmailColumnThread extends React.Component<
         Drag handling - the thread is dropped on a column or sidebar folder
     */
   handleDragStart = (ev: React.DragEvent) => {
-    startThreadDrag(ev, getMoveDataFromThreadComponent(this));
+    const components = selectionStore.has(this) ? selectionStore.getComponents() : [this];
+    startThreadDrag(ev, _.map(components, getMoveDataFromThreadComponent));
   };
 
   /*
         User action handlers
     */
-  handleClick = () => {
+  handleClick = (ev?: { shiftKey?: boolean }) => {
+    if (ev?.shiftKey) {
+      selectionStore.toggle(this);
+      return;
+    }
+
+    selectionStore.clear();
+
     if (this.state.open) {
       threadStore.close();
       return;
@@ -902,7 +921,7 @@ export default class EmailColumnThread extends React.Component<
 
     const classNames = ["email"];
 
-    _.each(["hover", "unread", "open", "error"], (key) => {
+    _.each(["hover", "unread", "open", "error", "selected"], (key) => {
       if (this.state[key]) {
         classNames.push(key);
       }
@@ -933,7 +952,7 @@ export default class EmailColumnThread extends React.Component<
     // background is an inset, rounded ::before layer (see columns.less), not the
     // full-width box. Suppressed during the archive/trash animation.
     const backgroundColor = this.getThreadBackgroundColor(
-      this.state.hover || this.state.open || false
+      this.state.hover || this.state.open || this.state.selected || false
     );
     const style = backgroundColor && !this.state.archiving && !this.state.trashing
       ? ({ "--thread-bg": backgroundColor } as React.CSSProperties)

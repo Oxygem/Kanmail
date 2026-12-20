@@ -65,6 +65,21 @@ export function buildMovePage(component: ThreadComponent): CommandPage {
   };
 }
 
+export function buildMoveSelectionPage(components: ThreadComponent[]): CommandPage {
+  const columnId = keyboard.currentComponent?.props.columnId ?? components[0].props.columnId;
+
+  return {
+    header: (
+      <span>
+        Move <strong>{components.length} threads</strong>...
+      </span>
+    ),
+    options: buildMoveFolderOptions(columnId),
+    creatable: true,
+    onSelect: (option) => keyboard.moveSelection(option.value),
+  };
+}
+
 export function buildRootPage(): CommandPage {
   const component = keyboard.currentComponent;
 
@@ -83,24 +98,27 @@ export function buildRootPage(): CommandPage {
   };
 
   if (component) {
-    addOption(threadOptions, "thread.archive", "Archive", () => {
+    const targets = keyboard.getActionTargets();
+    const suffix = targets.length > 1 ? ` ${targets.length} threads` : "";
+
+    addOption(threadOptions, "thread.archive", `Archive${suffix}`, () => {
       keyboard.archiveCurrentThread(fakeEvent());
     });
     // The welcome thread only exists locally, there's nowhere to move it to
     if (!component.isWelcome()) {
-      addOption(threadOptions, "thread.move", "Move to folder...", () =>
-        buildMovePage(component),
+      addOption(threadOptions, "thread.move", `Move${suffix} to folder...`, () =>
+        targets.length > 1 ? buildMoveSelectionPage(targets) : buildMovePage(component),
       );
     }
-    addOption(threadOptions, "thread.trash", "Move to trash", () => {
+    addOption(threadOptions, "thread.trash", `Move${suffix} to trash`, () => {
       keyboard.trashCurrentThread(fakeEvent());
     });
     addOption(
       threadOptions,
       "thread.star",
-      component.isStarred() ? "Unstar" : "Star",
+      `${_.every(targets, (c) => c.isStarred()) ? "Unstar" : "Star"}${suffix}`,
       () => {
-        component.handleClickStar(fakeEvent());
+        keyboard.starCurrentThread(fakeEvent());
       },
     );
     addOption(threadOptions, "thread.reply", "Reply", () => {
