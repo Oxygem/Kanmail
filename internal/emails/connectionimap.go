@@ -182,6 +182,7 @@ func (c *IMAPConnectionPool) WithIdleConnection(
 	return c.withIdleConnection(ctx, func(wrapper *IMAPConnectionWrapper, preempt <-chan struct{}) error {
 		conn, err := wrapper.Get(ctx)
 		if err != nil {
+			c.noteIfConnectionLimit(ctx, err)
 			return err
 		}
 		// The connection pings notifyCh on any unilateral data, watched or not.
@@ -326,7 +327,7 @@ func (c *IMAPConnectionWrapper) connect(ctx context.Context) (imapinterface.IMAP
 		} else if c.conf.OAuthProvider != "" && c.conf.OAuthRefreshToken != "" {
 			// Attempt OAuth logins twice, allowing for any expired token to be updated
 			if err := c.doOAuthLogin(ctx, client); err != nil {
-				if util.IsReauthRequired(err) {
+				if util.IsReauthRequired(err) || util.IsTooManyConnections(err) {
 					client.Close()
 					return nil, err
 				}

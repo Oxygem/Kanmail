@@ -47,7 +47,7 @@ func (e LoginError) Unwrap() error { return e.Err }
 // newLoginError leaves out losing the connection mid-login, which says nothing
 // about the credentials
 func newLoginError(err error) error {
-	if util.IsRetryableNetworkError(err) {
+	if util.IsRetryableNetworkError(err) || util.IsTooManyConnections(err) {
 		return err
 	}
 	return LoginError{err}
@@ -140,6 +140,15 @@ type ConnectionPool[T connection] struct {
 	backgroundPool chan T
 	retryLimit     int
 
+	// Connection-limit bookkeeping, guarded by idleMu - see connectionlimit.go
+	slots       map[chan T]*connectionSlots[T]
+	slotOrder   []chan T
+	lastLimit   time.Time
+	lastDrop    time.Time
+	lastRestore time.Time
+	now         func() time.Time
+	sleep       func(ctx context.Context, d time.Duration) error
+
 	// Guards the idle bookkeeping below plus the closed flag. Idlers borrow from
 	// the regular pool and yield it the moment interactive work needs it, so
 	// watching costs no extra connections beyond the pool budget.
@@ -178,7 +187,12 @@ func NewConnectionPool[T connection](
 		backgroundPool: make(chan T, options.BackgroundConnections),
 		retryLimit:     options.NetworkErrRetries,
 		closedCh:       make(chan struct{}),
+		now:            time.Now,
+		sleep:          sleepContext,
 	}
+	cpool.initSlots(cpool.priorityPool, options.PriorityConnections, 0)
+	cpool.initSlots(cpool.pool, options.Connections, 1)
+	cpool.initSlots(cpool.backgroundPool, options.BackgroundConnections, 1)
 
 	for range options.Connections {
 		cpool.pool <- makeConnection()
@@ -198,7 +212,7 @@ func NewConnectionPool[T connection](
 	return &cpool
 }
 
-// CloseConnections marks the pool closed and closes every parked connection.
+// CloseConnections marks the pool closed and closes every pooled connection.
 // Connections currently checked out by other goroutines are closed by release
 // when their holder returns them, rather than being torn down mid-command.
 func (c *ConnectionPool[T]) CloseConnections(ctx context.Context) {
@@ -220,6 +234,11 @@ func (c *ConnectionPool[T]) CloseConnections(ctx context.Context) {
 				draining = false
 			}
 		}
+	}
+	// Parked connections were already closed when they were given up
+	for _, s := range c.slots {
+		s.parked = nil
+		s.pending = 0
 	}
 	c.idleMu.Unlock()
 
@@ -247,13 +266,16 @@ func (c *ConnectionPool[T]) isClosed() bool {
 func (c *ConnectionPool[T]) release(ch chan T, conn T) {
 	c.idleMu.Lock()
 	closed := c.closed
+	parked := false
 	if !closed {
-		// Never blocks: each connection belongs to exactly one channel slot
-		ch <- conn
+		if parked = c.parkOnRelease(ch, conn); !parked {
+			// Never blocks: each connection belongs to exactly one channel slot
+			ch <- conn
+		}
 	}
 	c.idleMu.Unlock()
 
-	if closed {
+	if closed || parked {
 		conn.Close()
 	}
 }
@@ -283,6 +305,17 @@ func (c *ConnectionPool[T]) retryLoopIf(
 		err = fn(conn)
 		if err == nil {
 			return nil
+		}
+		if c.noteIfConnectionLimit(ctx, err) {
+			// Retrying at the same size would only be refused again, so the pool
+			// was shrunk first; back off longer than for an ordinary blip
+			if attempt >= c.retryLimit || c.isClosed() {
+				break
+			}
+			if sleepErr := c.sleep(ctx, time.Duration(max(attempt, 2))*time.Second); sleepErr != nil {
+				return sleepErr
+			}
+			continue
 		}
 		if util.IsRetryableError(err) {
 			// Server-rejected (NO) retries aren't network errors - don't record
@@ -386,7 +419,11 @@ func (c *ConnectionPool[T]) withConnectionNoReplay(ctx context.Context, fn func(
 // Use it for operations that cannot be safely replayed: a transient error raised
 // after the server already accepted the command performs it twice.
 func (c *ConnectionPool[T]) withConnectionOnce(ctx context.Context, fn func(conn T) error) error {
-	return c.acquire(ctx, fn)
+	return c.acquire(ctx, func(conn T) error {
+		err := fn(conn)
+		c.noteIfConnectionLimit(ctx, err)
+		return err
+	})
 }
 
 func (c *ConnectionPool[T]) available() error {
@@ -396,6 +433,7 @@ func (c *ConnectionPool[T]) available() error {
 	if c.isClosed() {
 		return errPoolClosed
 	}
+	c.restoreConnections()
 	return nil
 }
 
