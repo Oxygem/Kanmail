@@ -65,6 +65,29 @@ func IsRetryableIMAPError(err error) bool {
 	})
 }
 
+// tooManyConnectionsTexts are how servers say we have more simultaneous
+// connections open than they allow - Gmail's is
+// "NO [ALERT] Too many simultaneous connections".
+var tooManyConnectionsTexts = []string{
+	"too many simultaneous connections",
+	"too many connections",
+	"too many sessions",
+	"maximum number of connections",
+	"connection limit",
+}
+
+// IsTooManyConnections reports whether err is the server refusing a connection
+// because the account is over its simultaneous connection limit.
+func IsTooManyConnections(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return slices.ContainsFunc(tooManyConnectionsTexts, func(fragment string) bool {
+		return strings.Contains(text, fragment)
+	})
+}
+
 // Network error sampling
 const (
 	networkErrorMaxSamples = 3

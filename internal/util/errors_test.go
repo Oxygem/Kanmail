@@ -68,3 +68,20 @@ func TestClassifyNetworkError(t *testing.T) {
 		})
 	}
 }
+
+func TestIsTooManyConnections(t *testing.T) {
+	cases := map[string]struct {
+		err  error
+		want bool
+	}{
+		"gmail":   {fmt.Errorf("failed imap oauth login: %w", errors.New("NO [ALERT] Too many simultaneous connections. (Failure)")), true},
+		"bye":     {errors.New("* BYE Too many connections from your IP"), true},
+		"badauth": {errors.New("NO [AUTHENTICATIONFAILED] Invalid credentials"), false},
+		"nil":     {nil, false},
+	}
+	for name, tc := range cases {
+		if got := IsTooManyConnections(tc.err); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
