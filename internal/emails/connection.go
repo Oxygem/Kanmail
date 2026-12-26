@@ -47,7 +47,7 @@ func (e LoginError) Unwrap() error { return e.Err }
 // newLoginError leaves out losing the connection mid-login, which says nothing
 // about the credentials
 func newLoginError(err error) error {
-	if util.IsRetryableNetworkError(err) {
+	if util.IsRetryableNetworkError(err) || util.IsTooManyConnections(err) {
 		return err
 	}
 	return LoginError{err}
@@ -140,6 +140,14 @@ type ConnectionPool[T connection] struct {
 	backgroundPool chan T
 	retryLimit     int
 
+	// Connection-limit bookkeeping, guarded by idleMu - see connectionlimit.go
+	slots       map[chan T]*connectionSlots[T]
+	slotOrder   []chan T
+	lastLimit   time.Time
+	lastDrop    time.Time
+	lastRestore time.Time
+	now         func() time.Time
+
 	// Guards the idle bookkeeping below plus the closed flag. Idlers borrow from
 	// the regular pool and yield it the moment interactive work needs it, so
 	// watching costs no extra connections beyond the pool budget.
@@ -178,7 +186,11 @@ func NewConnectionPool[T connection](
 		backgroundPool: make(chan T, options.BackgroundConnections),
 		retryLimit:     options.NetworkErrRetries,
 		closedCh:       make(chan struct{}),
+		now:            time.Now,
 	}
+	cpool.initSlots(cpool.priorityPool, options.PriorityConnections, 0)
+	cpool.initSlots(cpool.pool, options.Connections, 1)
+	cpool.initSlots(cpool.backgroundPool, options.BackgroundConnections, 1)
 
 	for range options.Connections {
 		cpool.pool <- makeConnection()
@@ -221,6 +233,11 @@ func (c *ConnectionPool[T]) CloseConnections(ctx context.Context) {
 			}
 		}
 	}
+	for _, s := range c.slots {
+		conns = append(conns, s.parked...)
+		s.parked = nil
+		s.pending = 0
+	}
 	c.idleMu.Unlock()
 
 	// Preempt idlers so they stop IDLE and release (= close) their connections
@@ -247,13 +264,16 @@ func (c *ConnectionPool[T]) isClosed() bool {
 func (c *ConnectionPool[T]) release(ch chan T, conn T) {
 	c.idleMu.Lock()
 	closed := c.closed
+	parked := false
 	if !closed {
-		// Never blocks: each connection belongs to exactly one channel slot
-		ch <- conn
+		if parked = c.parkOnRelease(ch, conn); !parked {
+			// Never blocks: each connection belongs to exactly one channel slot
+			ch <- conn
+		}
 	}
 	c.idleMu.Unlock()
 
-	if closed {
+	if closed || parked {
 		conn.Close()
 	}
 }
@@ -283,6 +303,21 @@ func (c *ConnectionPool[T]) retryLoopIf(
 		err = fn(conn)
 		if err == nil {
 			return nil
+		}
+		if util.IsTooManyConnections(err) {
+			// Retrying at the same size would only be refused again, so shrink
+			// the pool first and back off longer than for an ordinary blip
+			c.noteConnectionLimit(ctx, err)
+			if c.isClosed() {
+				break
+			}
+			delay := time.Duration(max(attempt, 2)) * time.Second
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
 		}
 		if util.IsRetryableError(err) {
 			// Server-rejected (NO) retries aren't network errors - don't record
@@ -396,6 +431,7 @@ func (c *ConnectionPool[T]) available() error {
 	if c.isClosed() {
 		return errPoolClosed
 	}
+	c.restoreConnections()
 	return nil
 }
 
