@@ -375,6 +375,18 @@ export default class BaseEmails {
         delete message.folderUids[folderName];
         message.folderUidsVersion += 1;
 
+        // Gmail also lists drafts in All Mail (our archive), and that copy goes
+        // with the draft. Elsewhere an archived draft is a real move, so keep it.
+        const archiveUid = message.folderUids.archive;
+        if (
+          folderName === "drafts" &&
+          archiveUid !== undefined &&
+          settingsStore.getAccountSettings(accountKey)?.imapSettings.host === "imap.gmail.com"
+        ) {
+          delete message.folderUids.archive;
+          this.deleteEmailFromAccountFolder(accountKey, "archive", archiveUid);
+        }
+
         // If the email is in no folders, delete from global emails
         if (_.keys(message.folderUids).length === 0) {
           this.emails.delete(message.accountMessageId);
