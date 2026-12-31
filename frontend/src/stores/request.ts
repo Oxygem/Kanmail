@@ -3,7 +3,7 @@ import _ from "lodash";
 import { AppService } from "../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
 import { EventName } from "../../bindings/github.com/oxygem/kanmail/internal/types/index.ts";
 import { Call, Events } from "../../wails/runtime.js";
-import { trackError } from "../util/analytics.ts";
+import { logError, trackError } from "../util/analytics.ts";
 import { BaseStore } from "./base.tsx";
 import settingsStore from "./settings.ts";
 
@@ -114,7 +114,10 @@ class RequestStore extends BaseStore {
     }
     console.debug("[requestStore] Received error", err, newError);
 
-    if (!newError.isNetwork) {
+    // Network errors are too noisy for analytics but still belong in the log
+    if (newError.isNetwork) {
+      logError(action, newError.message);
+    } else {
       trackError(action, newError.message, err?.stack, {
         accountID: newError.accountID,
         folderName: newError.folderName,
