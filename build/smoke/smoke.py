@@ -4,7 +4,7 @@
 Usage: smoke.py <executable> <output dir>
 
 The output dir gets screenshot.png and kanmail.log. Exits non-zero if the app
-quits or never reports that its frontend rendered. Meant for CI runners: it
+quits, never reports that its frontend rendered or logs a frontend error. Meant for CI runners: it
 takes a screenshot of the whole screen.
 """
 
@@ -20,6 +20,7 @@ from pathlib import Path
 PROFILE = "smoke"
 APP_DIR = f"com.oxygem.kanmail-{PROFILE}"
 READY = "Frontend ready"
+FRONTEND_ERROR = "Frontend error"
 READY_TIMEOUT = 90
 SETTLE_TIME = 10
 
@@ -104,6 +105,9 @@ def main():
     (out / "kanmail.log").write_text(logs)
     print(logs)
     print((out / "output.log").read_text(errors="replace"))
+
+    if not failure and FRONTEND_ERROR in logs:
+        failure = "the UI reported errors, see the log"
 
     if failure:
         sys.exit(f"Smoke test failed: {failure}")

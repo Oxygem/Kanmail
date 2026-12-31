@@ -128,6 +128,12 @@ func (a *AppService) FrontendReady() {
 	a.log.Info().Msg("Frontend ready")
 }
 
+// LogFrontendError writes a frontend error to the app log, which otherwise only
+// reaches analytics and then only when that is enabled
+func (a *AppService) LogFrontendError(action, message string) {
+	a.log.Error().Str("action", action).Str("error", message).Msg("Frontend error")
+}
+
 // FIXME: Exists only so the types.EventName type is exported to JS
 func (a *AppService) GetEventNames() []types.EventName {
 	return []types.EventName{}

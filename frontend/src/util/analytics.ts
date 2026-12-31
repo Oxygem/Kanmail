@@ -12,6 +12,11 @@ export function redactAddresses(message: string): string {
     return message.replace(/[^\s@]+@[^\s@]+/g, "<address>");
 }
 
+export function logError(action: string, message: string): void {
+    AppService.LogFrontendError(action, redactAddresses(message))
+        .catch((e) => console.error("Failed to log error", e));
+}
+
 export async function trackError(
     type: string,
     message: string,
@@ -27,6 +32,8 @@ export async function trackError(
     if (recentErrors.has(key)) return;
     recentErrors.add(key);
     setTimeout(() => recentErrors.delete(key), 60_000);
+
+    logError(type, message);
 
     await trackEvent("$exception", {
         $exception_list: [{
