@@ -32,6 +32,15 @@ const renderBootError = (rootElement: Element) => (error: any) => {
     );
 };
 
+// Rendered beside the app so it only mounts if the app did: a render error
+// swaps the whole tree for the error boundary's fallback
+const ReportReady = () => {
+    React.useEffect(() => {
+        AppService.FrontendReady();
+    }, []);
+    return null;
+};
+
 const bootApp = (
     Component: typeof React.Component,
     rootElement: Element,
@@ -57,6 +66,7 @@ const bootApp = (
                     {/* @ts-ignore */}
                     <HeaderErrorsHost />
                     < Component {...rootProps} />
+                    <ReportReady />
                 </section>
             </ErrorBoundary>,
             rootElement,
