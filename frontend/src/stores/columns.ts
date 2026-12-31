@@ -1,5 +1,6 @@
 import _ from "lodash";
 
+import { AppService } from "../../bindings/github.com/oxygem/kanmail/internal/services/index.ts";
 import { BaseStore } from "./base.tsx";
 import { ISyncOptions, Thread } from "./emails/base.ts";
 
@@ -273,6 +274,8 @@ class ColumnStore extends BaseStore {
       });
 
       this.triggerUpdate(["threads"]);
+      AppService.LogColumnThreads(this.folderName, threads.length)
+        .catch((e) => console.error("Failed to log column", e));
     } else {
       console.debug(`Skip set unchanged threads in column: ${this.folderName}`);
     }
