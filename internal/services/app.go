@@ -134,6 +134,12 @@ func (a *AppService) LogFrontendError(action, message string) {
 	a.log.Error().Str("action", action).Str("error", message).Msg("Frontend error")
 }
 
+// LogColumnThreads records how many threads a column is showing. The release
+// smoke test waits for these.
+func (a *AppService) LogColumnThreads(folder string, threads int) {
+	a.log.Info().Str("folder", folder).Int("threads", threads).Msg("Column loaded")
+}
+
 // FIXME: Exists only so the types.EventName type is exported to JS
 func (a *AppService) GetEventNames() []types.EventName {
 	return []types.EventName{}
