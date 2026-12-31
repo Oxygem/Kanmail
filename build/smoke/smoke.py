@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -108,7 +109,9 @@ def missing_columns(logs):
 def launch(executable, env, tmp, output):
     tmp.mkdir()
     env = dict(env, TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
-    return subprocess.Popen([str(executable)], env=env, stdout=output, stderr=subprocess.STDOUT)
+    return subprocess.Popen(
+        [str(executable)], env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
+    )
 
 
 def stop(process):
@@ -116,7 +119,12 @@ def stop(process):
         # The webview runs in child processes, which would keep the profile locked
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], check=False)
     else:
-        process.kill()
+        # An AppImage runs the app as a child, which would outlive its launcher
+        # and take over the next launch
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     process.wait()
 
 
