@@ -122,6 +122,12 @@ func (a *AppService) SetDeviceID(dirname string) {
 	util.SetDeviceID(a.DeviceID)
 }
 
+// FrontendReady is called once a window has rendered. The release smoke test
+// (build/smoke/smoke.py) waits for this log line.
+func (a *AppService) FrontendReady() {
+	a.log.Info().Msg("Frontend ready")
+}
+
 // FIXME: Exists only so the types.EventName type is exported to JS
 func (a *AppService) GetEventNames() []types.EventName {
 	return []types.EventName{}
