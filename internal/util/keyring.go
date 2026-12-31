@@ -2,6 +2,8 @@ package util
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
 	"sync"
 
 	"github.com/zalando/go-keyring"
@@ -22,6 +24,13 @@ type keyringKey struct {
 type keyringEntry struct {
 	value string
 	found bool
+}
+
+func explainKeyringError(err error) error {
+	if err == nil || errors.Is(err, keyring.ErrNotFound) || runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return err
+	}
+	return fmt.Errorf("could not access your system keyring, create or unlock a default keyring (GNOME Keyring, KWallet or KeePassXC) and try again: %w", err)
 }
 
 // CachedKeyring wraps go-keyring with an in-memory cache. On macOS each
@@ -55,7 +64,7 @@ func (k *CachedKeyring) Get(service, user string) (string, error) {
 		k.entries[key] = keyringEntry{}
 		return "", err
 	} else if err != nil {
-		return "", err
+		return "", explainKeyringError(err)
 	}
 
 	k.entries[key] = keyringEntry{value: val, found: true}
@@ -67,7 +76,7 @@ func (k *CachedKeyring) Set(service, user, value string) error {
 	defer k.lock.Unlock()
 
 	if err := keyring.Set(service, user, value); err != nil {
-		return err
+		return explainKeyringError(err)
 	}
 	k.entries[keyringKey{service, user}] = keyringEntry{value: value, found: true}
 	return nil
@@ -78,7 +87,7 @@ func (k *CachedKeyring) Delete(service, user string) error {
 	defer k.lock.Unlock()
 
 	if err := keyring.Delete(service, user); err != nil {
-		return err
+		return explainKeyringError(err)
 	}
 	k.entries[keyringKey{service, user}] = keyringEntry{}
 	return nil
